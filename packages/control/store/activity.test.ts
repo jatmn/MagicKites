@@ -2,7 +2,7 @@ import { createApiUsage, readApiUsage } from "./api-usage.ts";
 import type { BatchStatement } from "./batch.ts";
 import { afterEach, expect, test } from "bun:test";
 import type { SqliteControlStore } from "./sqlite.ts";
-import { commitOperationStep, createPool } from "./operations.ts";
+import { commitOperationStep } from "./operations.ts";
 import {
   acknowledgeAlertStates,
   dismissAlertStates,
@@ -13,6 +13,7 @@ import {
   reconcileAlertStates,
 } from "./activity.ts";
 import { openControlStore } from "./tests/open-control-store.ts";
+import { createTestPool } from "./tests/create-test-pool.ts";
 
 type Store = Pick<SqliteControlStore, "runBatch">;
 type Range = "1h" | "24h" | "30d";
@@ -42,21 +43,10 @@ async function fixture(poolCount = 2) {
   );
   const lease = store.claimLease("activity-test", 86_400_000)!;
   for (let n = 0; n < poolCount; n++) {
-    await createPool(store, {
+    await createTestPool(store, now, {
       poolId: `pool-${n}`,
-      orgSlug: "o",
-      clusterId: "c",
-      queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
       queueKey: `q${n}`,
-      region: "DE",
-      registryId: "1",
       namePattern: `p${n}-%02d`,
-      encryptedAgentToken: new Uint8Array([1]),
-      desiredVersion: "1",
-      image: { namespace: "j", name: "r", digest: `sha256:${"b".repeat(64)}` },
-      adminCeiling: 3,
-      actorId: "1",
-      now,
       namePrefix: `p${n}-`,
     });
   }

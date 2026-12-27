@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { createPool } from "./operations.ts";
 import { recordJobResources, type JobResources } from "./telemetry.ts";
 import { readPoolJobInsights } from "./job-insights.ts";
 import { openControlStore } from "./tests/open-control-store.ts";
+import { createTestPool } from "./tests/create-test-pool.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -18,21 +18,11 @@ async function fixture(poolIds = ["pool-a", "pool-b"]) {
 
   for (let i = 0; i < poolIds.length; i++) {
     const poolId = poolIds[i]!;
-    await createPool(store, {
+    await createTestPool(store, baseTime, {
       poolId,
-      orgSlug: "o",
-      clusterId: "c",
-      queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
       queueKey: `q${i}`,
-      region: "DE",
-      registryId: "1",
       namePattern: `p${i}-%02d`,
-      encryptedAgentToken: new Uint8Array([1]),
-      desiredVersion: "1",
-      image: { namespace: "j", name: "r", digest: `sha256:${"a".repeat(64)}` },
       adminCeiling: 4,
-      actorId: "1",
-      now: baseTime,
       namePrefix: `p${i}-`,
     });
     await store.runBatch([

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { createPool, setFleetCapacity } from "../store/operations.ts";
+import { setFleetCapacity } from "../store/operations.ts";
 import { latestCostSnapshots } from "../store/usage.ts";
 import { collectCostSnapshots, type UsageDependencies } from "./usage.ts";
 import { openControlStore } from "../store/tests/open-control-store.ts";
+import { createTestPool } from "../store/tests/create-test-pool.ts";
 
 const minute = 60_000;
 const digest = `sha256:${"b".repeat(64)}`;
@@ -15,23 +16,7 @@ async function fixture() {
   let now = Date.parse("2026-11-30T10:00:30Z");
   const { store, observe } = openControlStore("usage", () => now, cleanup);
   const lease = store.claimLease("usage-test", 86_400_000)!;
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "c",
-    queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
-    queueKey: "ci",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: { namespace: "jatmn", name: "runner", digest },
-    adminCeiling: 3,
-    actorId: "1",
-    now,
-    namePrefix: "ci-",
-  });
+  await createTestPool(store, now);
   await setFleetCapacity(store, {
     applicationQuota: 10,
     fleetCeiling: 10,

@@ -1,11 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { BudgetEvaluation } from "./budget.ts";
 import { GuardFailedError } from "./batch.ts";
-import {
-  commitOperationStep,
-  createPool,
-  setFleetCapacity,
-} from "./operations.ts";
+import { commitOperationStep, setFleetCapacity } from "./operations.ts";
 import {
   clearBudgetHold,
   readBudgetEventsForScopes,
@@ -14,6 +10,7 @@ import {
   setBudgetPolicy,
 } from "./budget.ts";
 import { openControlStore } from "./tests/open-control-store.ts";
+import { createTestPool } from "./tests/create-test-pool.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -52,21 +49,11 @@ async function fixture() {
   const { store } = openControlStore("budget-store", () => now, cleanup);
   const lease = store.claimLease("budget-test", 86_400_000)!;
   const addPool = (letter: string, queueId: string, queueKey: string) =>
-    createPool(store, {
+    createTestPool(store, now, {
       poolId: `pool-${letter}`,
-      orgSlug: "o",
-      clusterId: "c",
       queueId,
       queueKey,
-      region: "DE",
-      registryId: "1",
       namePattern: `${letter}-%02d`,
-      encryptedAgentToken: new Uint8Array([1]),
-      desiredVersion: "1",
-      image: { namespace: "j", name: "r", digest: `sha256:${"b".repeat(64)}` },
-      adminCeiling: 3,
-      actorId: "1",
-      now,
       namePrefix: `${letter}-`,
     });
   await addPool("a", "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b", "q");

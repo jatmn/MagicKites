@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { ProviderError } from "../../providers/http.ts";
-import { createPool, setFleetCapacity } from "../store/operations.ts";
+import { setFleetCapacity } from "../store/operations.ts";
 import { readBuckets, readPodMinutes } from "../store/metrics.ts";
 import {
   collectMetrics,
@@ -9,6 +9,7 @@ import {
   type MetricsDependencies,
 } from "./metrics.ts";
 import { openControlStore } from "../store/tests/open-control-store.ts";
+import { createTestPool } from "../store/tests/create-test-pool.ts";
 
 const minute = 60_000;
 const digest = `sha256:${"b".repeat(64)}`;
@@ -18,24 +19,6 @@ afterEach(() => {
 });
 
 type BucketQuery = Parameters<typeof readBuckets>[1];
-
-const poolInput = (poolId: string, name: string, now: number) => ({
-  poolId,
-  orgSlug: "org",
-  clusterId: "c",
-  queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
-  queueKey: name,
-  region: "DE",
-  registryId: "1",
-  namePattern: `${name}-%02d`,
-  encryptedAgentToken: new Uint8Array([1]),
-  desiredVersion: "0.2.0",
-  image: { namespace: "jatmn", name: "runner", digest },
-  adminCeiling: 3,
-  actorId: "1",
-  now,
-  namePrefix: `${name}-`,
-});
 
 function addRunner(
   observe: Database,
@@ -92,7 +75,7 @@ async function fixture() {
   let now = Date.parse("2026-11-30T10:00:30Z");
   const { store, observe } = openControlStore("metrics", () => now, cleanup);
   const lease = store.claimLease("metrics-test", 86_400_000)!;
-  await createPool(store, poolInput("pool-a", "ci", now));
+  await createTestPool(store, now);
   await setFleetCapacity(store, {
     applicationQuota: 10,
     fleetCeiling: 10,
@@ -643,11 +626,13 @@ test("collectMetrics caches positive CPU limits per app within TTL and invalidat
 
 test("rollupTiers pre-partitions across multiple pools and pods and prunes stale activity, reservations, and job_resources", async () => {
   const f = await fixture();
-  await createPool(f.store, {
-    ...poolInput("pool-b", "b", f.now),
+  await createTestPool(f.store, f.now, {
+    poolId: "pool-b",
     queueId: "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
     queueKey: "ci-b",
     region: "US",
+    namePattern: "b-%02d",
+    namePrefix: "b-",
   });
   addRunner(f.observe, "runner-2", "pool-b", 1, "b-01", "app-2");
   addRunner(f.observe, "runner-gone", "pool-a", 2, "ci-02", "app-gone", 100);

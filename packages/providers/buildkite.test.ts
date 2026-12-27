@@ -4,9 +4,9 @@ import {
   BuildkiteWriteClient,
   type AgentTokenWarningCode,
   type BuildkiteRegistration,
-  type BuildkiteLiveJob,
 } from "./buildkite.ts";
-import type { ApiMeter, ProviderFetch } from "./http.ts";
+import type { ApiMeter } from "./http.ts";
+import { localProvider } from "./tests/local-provider.ts";
 
 const organization = "runner-pilot";
 const token = "fixture-token";
@@ -38,43 +38,15 @@ function firstRegistration() {
   };
 }
 
-type Handler = (request: Request) => Response | Promise<Response>;
+type Handler = Parameters<typeof localProvider>[0];
 
-/** Serve provider requests locally, reporting the origin each was meant for. */
-async function serve(
-  handler: Handler,
-  exercise: (fetch: ProviderFetch) => Promise<void>,
-) {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-  try {
-    await exercise((upstream, init) => {
-      const headers = new Headers(init.headers);
-      headers.set("X-Fixture-Origin", upstream.origin);
-      const local = new URL(server.url);
-      local.pathname = upstream.pathname;
-      local.search = upstream.search;
-      return globalThis.fetch(local, { ...init, headers });
-    });
-  } finally {
-    await server.stop(true);
-  }
-}
-
-const withFixture = (
-  handler: Handler,
-  exercise: (client: BuildkiteReadClient) => Promise<void>,
-  meter?: ApiMeter,
-) =>
-  serve(handler, (fetch) =>
-    exercise(
-      new BuildkiteReadClient({
-        organization,
-        token,
-        fetch,
-        ...(meter ? { meter } : {}),
-      }),
-    ),
-  );
+const readClient = (handler: Handler, meter?: ApiMeter) =>
+  new BuildkiteReadClient({
+    organization,
+    token,
+    fetch: localProvider(handler),
+    ...(meter ? { meter } : {}),
+  });
 
 const expectFailure = (read: Promise<unknown>, kind = "invalid-response") =>
   expect(read).rejects.toMatchObject({ kind });
@@ -108,52 +80,48 @@ const projectedAgent: BuildkiteRegistration = {
 
 test("follows same-queue pagination and projects only needed registration data", async () => {
   const requests: (string | null)[][] = [];
-  await withFixture(
-    (request) => {
-      const url = new URL(request.url);
-      requests.push([
-        request.method,
-        request.headers.get("X-Fixture-Origin"),
-        request.headers.get("Authorization"),
-        url.pathname,
-        url.searchParams.get("cluster_queue_id"),
-        url.searchParams.get("page"),
-        url.searchParams.get("api_key"),
-      ]);
-      if (requests.length === 1) {
-        // API links may include legacy credentials. Rebuild page URLs from the original request.
-        const next = `${restOrigin}${agentsPath}?page=2&api_key=discard-me`;
-        const link = `<${next}>; title="more, then done"; rel="prev next", <${next}>; rel="last"`;
-        return Response.json(
-          [{ ...firstRegistration(), creator: { email: "ignored" } }],
-          { headers: { Link: link } },
-        );
-      }
-      return Response.json([
-        {
-          ...firstRegistration(),
-          id: secondId,
-          name: "ci-linux-02",
-          meta_data: [
-            "bunny-app-id=app-02",
-            "bunny-pod-id=pod-02",
-            "bunny-pod-id=ambiguous",
-          ],
-          job: null,
-        },
-      ]);
-    },
-    async (client) => {
-      const agents = await client.listAgents(queueId);
-      expect(agents[0]).toEqual(projectedAgent);
-      expect(agents[1]).toMatchObject({
+  const client = readClient((request) => {
+    const url = new URL(request.url);
+    requests.push([
+      request.method,
+      new URL(request.url).origin,
+      request.headers.get("Authorization"),
+      url.pathname,
+      url.searchParams.get("cluster_queue_id"),
+      url.searchParams.get("page"),
+      url.searchParams.get("api_key"),
+    ]);
+    if (requests.length === 1) {
+      // API links may include legacy credentials. Rebuild page URLs from the original request.
+      const next = `${restOrigin}${agentsPath}?page=2&api_key=discard-me`;
+      const link = `<${next}>; title="more, then done"; rel="prev next", <${next}>; rel="last"`;
+      return Response.json(
+        [{ ...firstRegistration(), creator: { email: "ignored" } }],
+        { headers: { Link: link } },
+      );
+    }
+    return Response.json([
+      {
+        ...firstRegistration(),
         id: secondId,
-        bunnyAppId: "app-02",
-        bunnyPodId: null,
-        jobId: null,
-      });
-    },
-  );
+        name: "ci-linux-02",
+        meta_data: [
+          "bunny-app-id=app-02",
+          "bunny-pod-id=pod-02",
+          "bunny-pod-id=ambiguous",
+        ],
+        job: null,
+      },
+    ]);
+  });
+  const agents = await client.listAgents(queueId);
+  expect(agents[0]).toEqual(projectedAgent);
+  expect(agents[1]).toMatchObject({
+    id: secondId,
+    bunnyAppId: "app-02",
+    bunnyPodId: null,
+    jobId: null,
+  });
   expect(requests).toEqual([
     ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "1", null],
     ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "2", null],
@@ -186,20 +154,16 @@ test.each([
   "returns the longest exhausted Buildkite quota delay when it exceeds the deadline",
   async (headers) => {
     let requests = 0;
-    await withFixture(
-      () => {
-        requests += 1;
-        return new Response("private provider error", { status: 429, headers });
-      },
-      async (client) => {
-        await expect(client.listAgents(queueId)).rejects.toMatchObject({
-          kind: "rate-limited",
-          status: 429,
-          retryAfterMs: 42_000,
-          message: "Provider read failed (rate-limited)",
-        });
-      },
-    );
+    const client = readClient(() => {
+      requests += 1;
+      return new Response("private provider error", { status: 429, headers });
+    });
+    await expect(client.listAgents(queueId)).rejects.toMatchObject({
+      kind: "rate-limited",
+      status: 429,
+      retryAfterMs: 42_000,
+      message: "Provider read failed (rate-limited)",
+    });
     expect(requests).toBe(1);
   },
 );
@@ -213,15 +177,11 @@ test.each([
   "rejects an out-of-scope or cyclic pagination link before sending another request",
   async (next) => {
     let requests = 0;
-    await withFixture(
-      () => {
-        requests += 1;
-        return agentsPage([firstRegistration()], next);
-      },
-      async (client) => {
-        await expectFailure(client.listAgents(queueId));
-      },
-    );
+    const client = readClient(() => {
+      requests += 1;
+      return agentsPage([firstRegistration()], next);
+    });
+    await expectFailure(client.listAgents(queueId));
     expect(requests).toBe(1);
   },
 );
@@ -229,23 +189,20 @@ test.each([
 test("an agent's running job carries the pipeline and build a forced replacement cancels it by", async () => {
   const build_url = `https://api.buildkite.com/v2/organizations/${organization}/pipelines/example-pipeline/builds/42`;
   const job = { id: jobId, graphql_id: "fixture-graphql-job", build_url };
-  await withRegistration(
-    unexpectedRead,
-    async (_client, agent) => {
-      expect(agent.job).toEqual({
-        pipelineSlug: "example-pipeline",
-        buildNumber: 42,
-        jobId,
-        graphqlId: "fixture-graphql-job",
-      });
-    },
-    { ...firstRegistration(), job },
-  );
-  // A job without a build it can be canceled through has no reference.
-  await withRegistration(unexpectedRead, async (_client, agent) => {
-    expect(agent.jobId).toBe(jobId);
-    expect(agent.job).toBeUndefined();
+  const { registration } = await registeredClient(unexpectedRead, {
+    ...firstRegistration(),
+    job,
   });
+  expect(registration.job).toEqual({
+    pipelineSlug: "example-pipeline",
+    buildNumber: 42,
+    jobId,
+    graphqlId: "fixture-graphql-job",
+  });
+  // A job without a build it can be canceled through has no reference.
+  const { registration: agent } = await registeredClient(unexpectedRead);
+  expect(agent.jobId).toBe(jobId);
+  expect(agent.job).toBeUndefined();
 });
 
 test("reconciles known IDs skipped when a registration disappears between pages", async () => {
@@ -266,58 +223,50 @@ test("reconciles known IDs skipped when a registration disappears between pages"
   ];
   const idReads: string[] = [];
 
-  await withFixture(
-    (request) => {
-      const url = new URL(request.url);
-      if (url.pathname !== agentsPath) {
-        const id = url.pathname.slice(agentsPath.length + 1);
-        idReads.push(id);
-        return id === secondId
-          ? Response.json(known)
-          : new Response(null, { status: 404 });
-      }
+  const client = readClient((request) => {
+    const url = new URL(request.url);
+    if (url.pathname !== agentsPath) {
+      const id = url.pathname.slice(agentsPath.length + 1);
+      idReads.push(id);
+      return id === secondId
+        ? Response.json(known)
+        : new Response(null, { status: 404 });
+    }
 
-      const page = Number(url.searchParams.get("page"));
-      const perPage = Number(url.searchParams.get("per_page"));
-      const items = registrations.slice((page - 1) * perPage, page * perPage);
-      if (page === 1) {
-        registrations = registrations.slice(1);
-        return agentsPage(items, `${restOrigin}${agentsPath}?page=2`);
-      }
-      return agentsPage(items);
-    },
-    async (client) => {
-      const { listed, directlyChecked } = await client.reconcileAgents(
-        queueId,
-        [firstId, secondId, secondId, missingId],
-      );
-      expect(listed.map(({ id }) => id)).toEqual([
-        ...firstPage.map(({ id }) => id),
-        tailId,
-      ]);
-      expect(directlyChecked.get(secondId)).toMatchObject({
-        id: secondId,
-        connectionState: "connected",
-      });
-      expect(directlyChecked.get(missingId)).toBeNull();
-    },
-  );
+    const page = Number(url.searchParams.get("page"));
+    const perPage = Number(url.searchParams.get("per_page"));
+    const items = registrations.slice((page - 1) * perPage, page * perPage);
+    if (page === 1) {
+      registrations = registrations.slice(1);
+      return agentsPage(items, `${restOrigin}${agentsPath}?page=2`);
+    }
+    return agentsPage(items);
+  });
+  const { listed, directlyChecked } = await client.reconcileAgents(queueId, [
+    firstId,
+    secondId,
+    secondId,
+    missingId,
+  ]);
+  expect(listed.map(({ id }) => id)).toEqual([
+    ...firstPage.map(({ id }) => id),
+    tailId,
+  ]);
+  expect(directlyChecked.get(secondId)).toMatchObject({
+    id: secondId,
+    connectionState: "connected",
+  });
+  expect(directlyChecked.get(missingId)).toBeNull();
   expect(idReads).toEqual([secondId, missingId]);
 });
 
 test("propagates a failed direct read during agent reconciliation", async () => {
-  await withFixture(
-    (request) =>
-      new URL(request.url).pathname === agentsPath
-        ? Response.json([])
-        : new Response(null, { status: 403 }),
-    async (client) => {
-      await expectFailure(
-        client.reconcileAgents(queueId, [secondId]),
-        "forbidden",
-      );
-    },
+  const client = readClient((request) =>
+    new URL(request.url).pathname === agentsPath
+      ? Response.json([])
+      : new Response(null, { status: 403 }),
   );
+  await expectFailure(client.reconcileAgents(queueId, [secondId]), "forbidden");
 });
 
 function graphqlAgent() {
@@ -358,19 +307,15 @@ const jobEdges = (nodes: unknown[]) => nodes.map((node) => ({ node }));
 const unexpectedRead = () => new Response("unexpected", { status: 500 });
 
 /** Read the first registration over REST, then answer GraphQL with `reply`. */
-const withRegistration = (
+async function registeredClient(
   reply: Handler,
-  exercise: (
-    client: BuildkiteReadClient,
-    registration: BuildkiteRegistration,
-  ) => Promise<void>,
   registration: object = firstRegistration(),
-) =>
-  withFixture(
-    (request) =>
-      request.method === "GET" ? Response.json(registration) : reply(request),
-    async (client) => exercise(client, await client.getAgent(firstId)),
+) {
+  const client = readClient((request) =>
+    request.method === "GET" ? Response.json(registration) : reply(request),
   );
+  return { client, registration: await client.getAgent(firstId) };
+}
 
 test("uses a scoped GraphQL read to keep a restricted busy agent distinct from idle and offline", async () => {
   const activitySamples = [
@@ -385,40 +330,36 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
   const graphRequests: (string | null)[][] = [];
   const requestBodies: unknown[] = [];
 
-  await withRegistration(
-    async (request) => {
-      const sample = activitySamples[graphRequests.length];
-      graphRequests.push([
-        new URL(request.url).pathname,
-        request.headers.get("X-Fixture-Origin"),
-        request.headers.get("Authorization"),
-        request.headers.get("Content-Type"),
-      ]);
-      requestBodies.push(await request.json());
-      return agentReply(sample);
-    },
-    async (client, registration) => {
-      const statuses = [];
-      for (const _sample of activitySamples)
-        statuses.push(await client.getAgentStatus(registration));
-      expect(statuses.map(({ activity }) => activity)).toEqual([
-        { kind: "busy", jobId: null },
-        { kind: "busy", jobId },
-        { kind: "idle" },
-        { kind: "offline" },
-        { kind: "unknown" },
-        { kind: "unknown" },
-        { kind: "unknown" },
-      ]);
-      expect(statuses[0]).toMatchObject({
-        connectionState: "connected",
-        paused: true,
-        pausedAt: "2026-11-28T08:00:00Z",
-        pausedNote: "operator maintenance",
-        pausedTimeoutInMinutes: 5,
-      });
-    },
-  );
+  const { client, registration } = await registeredClient(async (request) => {
+    const sample = activitySamples[graphRequests.length];
+    graphRequests.push([
+      new URL(request.url).pathname,
+      new URL(request.url).origin,
+      request.headers.get("Authorization"),
+      request.headers.get("Content-Type"),
+    ]);
+    requestBodies.push(await request.json());
+    return agentReply(sample);
+  });
+  const statuses = [];
+  for (const _sample of activitySamples)
+    statuses.push(await client.getAgentStatus(registration));
+  expect(statuses.map(({ activity }) => activity)).toEqual([
+    { kind: "busy", jobId: null },
+    { kind: "busy", jobId },
+    { kind: "idle" },
+    { kind: "offline" },
+    { kind: "unknown" },
+    { kind: "unknown" },
+    { kind: "unknown" },
+  ]);
+  expect(statuses[0]).toMatchObject({
+    connectionState: "connected",
+    paused: true,
+    pausedAt: "2026-11-28T08:00:00Z",
+    pausedNote: "operator maintenance",
+    pausedTimeoutInMinutes: 5,
+  });
 
   expect(graphRequests).toHaveLength(activitySamples.length);
   for (const request of graphRequests) {
@@ -439,24 +380,21 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
 
 test("accepts a null pause timeout only when the GraphQL agent is unpaused", async () => {
   let paused = false;
-  await withRegistration(
-    () =>
-      agentReply({
-        paused,
-        pausedAt: null,
-        pausedNote: null,
-        pausedTimeoutInMinutes: null,
-      }),
-    async (client, registration) => {
-      expect(await client.getAgentStatus(registration)).toMatchObject({
-        activity: { kind: "idle" },
-        paused: false,
-        pausedTimeoutInMinutes: null,
-      });
-      paused = true;
-      await expectFailure(client.getAgentStatus(registration));
-    },
+  const { client, registration } = await registeredClient(() =>
+    agentReply({
+      paused,
+      pausedAt: null,
+      pausedNote: null,
+      pausedTimeoutInMinutes: null,
+    }),
   );
+  expect(await client.getAgentStatus(registration)).toMatchObject({
+    activity: { kind: "idle" },
+    paused: false,
+    pausedTimeoutInMinutes: null,
+  });
+  paused = true;
+  await expectFailure(client.getAgentStatus(registration));
 });
 
 test("rejects mismatched and partial GraphQL results without returning error payloads", async () => {
@@ -465,14 +403,12 @@ test("rejects mismatched and partial GraphQL results without returning error pay
     agentReply({}, { errors: [{ message: "private provider error" }] }),
   ];
 
-  await withRegistration(
+  const { client, registration } = await registeredClient(
     () => graphResponses.shift() ?? unexpectedRead(),
-    async (client, registration) => {
-      await expectFailure(client.getAgentStatus(registration));
-      await expect(client.getAgentStatus(registration)).rejects.toThrow(
-        "Provider read failed (invalid-response)",
-      );
-    },
+  );
+  await expectFailure(client.getAgentStatus(registration));
+  await expect(client.getAgentStatus(registration)).rejects.toThrow(
+    "Provider read failed (invalid-response)",
   );
 });
 
@@ -527,163 +463,153 @@ test("reads completed command facts only from the requested Buildkite registrati
     startedAt: Date.parse(startedAt),
     finishedAt: Date.parse(finishedAt),
   };
-  await withFixture(
-    async (request) => {
-      const body = await graphql(request);
-      if (body.query.includes("SharedAnalyticsJobs")) {
-        expect(body.variables).toEqual({
-          s0: organization + "/" + jobId,
-          s2: organization + "/" + canceledJobId,
-          s3: organization + "/" + secondId,
-          s4: organization + "/" + firstId,
-          s5: organization + "/" + queueId,
-        });
-        const agent = {
-          uuid: firstId,
-          metaData: ["bunny-app-id=app", "bunny-pod-id=pod", "bunny-region=DE"],
-          clusterQueue: { uuid: queueId },
-        };
-        return Response.json({
-          data: {
-            j0: { ...node, agent },
-            j2: { ...canceledNode, agent },
-            j3: { ...node, uuid: secondId, state: "RUNNING", agent },
-            j4: { ...node, uuid: firstId, agent },
-            j5: {
-              ...node,
-              uuid: queueId,
-              agent: { ...agent, metaData: ["bunny-app-id=app"] },
-            },
+  const client = readClient(async (request) => {
+    const body = await graphql(request);
+    if (body.query.includes("SharedAnalyticsJobs")) {
+      expect(body.variables).toEqual({
+        s0: organization + "/" + jobId,
+        s2: organization + "/" + canceledJobId,
+        s3: organization + "/" + secondId,
+        s4: organization + "/" + firstId,
+        s5: organization + "/" + queueId,
+      });
+      const agent = {
+        uuid: firstId,
+        metaData: ["bunny-app-id=app", "bunny-pod-id=pod", "bunny-region=DE"],
+        clusterQueue: { uuid: queueId },
+      };
+      return Response.json({
+        data: {
+          j0: { ...node, agent },
+          j2: { ...canceledNode, agent },
+          j3: { ...node, uuid: secondId, state: "RUNNING", agent },
+          j4: { ...node, uuid: firstId, agent },
+          j5: {
+            ...node,
+            uuid: queueId,
+            agent: { ...agent, metaData: ["bunny-app-id=app"] },
           },
-          errors: [{ path: ["j4", "build", "number"] }],
-        });
-      }
-      expect(body.variables.slug).toBe(`${organization}/${firstId}`);
-      expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
-      expect(body.query).toContain(
-        "build { number uuid branch canceledBy { name } }",
-      );
-      expect(body.query).toContain("pipeline { name slug repository { url } }");
-      expect(body.query).toContain(
-        "label url exitStatus signal signalReason step { key }",
-      );
-      return agentJobsReply({
-        connectedAt: runnableAt,
-        jobs: {
-          pageInfo: { hasNextPage: true },
-          edges: jobEdges([
-            node,
-            { ...node, agent: { uuid: secondId } },
-            { ...node, state: "RUNNING" },
-            canceledNode,
-          ]),
         },
+        errors: [{ path: ["j4", "build", "number"] }],
       });
-    },
-    async (client) => {
-      expect(await client.getAgentJobs({ id: firstId, graphqlId })).toEqual({
-        connectedAt: Date.parse(runnableAt),
-        complete: false,
-        jobs: [
-          {
-            ...projected,
-            exitStatus: 0,
-            signal: null,
-            signalReason: null,
-            canceledBy: null,
-            id: jobId,
-            outcome: "soft-failed",
-          },
-          {
-            ...projected,
-            exitStatus: -1,
-            signal: "SIGTERM",
-            signalReason: "agent_stop",
-            canceledBy: "Example User",
-            id: canceledJobId,
-            outcome: "canceled",
-          },
-        ],
-      });
-      await expect(
-        client.getAgentJobs({ id: firstId, graphqlId: "another-agent" }),
-      ).rejects.toThrow("invalid-response");
-      const claim = { organization, jobId, queueId, appId: "app" };
-      expect(
-        await client.getSharedJobs([
-          { ...claim, queueId: secondId },
-          { ...claim, organization: "another-org" },
-          { ...claim, jobId: canceledJobId },
-          { ...claim, jobId: secondId },
-          { ...claim, jobId: firstId },
-          { ...claim, jobId: queueId },
+    }
+    expect(body.variables.slug).toBe(`${organization}/${firstId}`);
+    expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
+    expect(body.query).toContain(
+      "build { number uuid branch canceledBy { name } }",
+    );
+    expect(body.query).toContain("pipeline { name slug repository { url } }");
+    expect(body.query).toContain(
+      "label url exitStatus signal signalReason step { key }",
+    );
+    return agentJobsReply({
+      connectedAt: runnableAt,
+      jobs: {
+        pageInfo: { hasNextPage: true },
+        edges: jobEdges([
+          node,
+          { ...node, agent: { uuid: secondId } },
+          { ...node, state: "RUNNING" },
+          canceledNode,
         ]),
-      ).toMatchObject([
-        null,
-        null,
-        { outcome: "canceled", canceledBy: "Example User", region: "DE" },
-        null,
-        null,
-        null,
-      ]);
-    },
-  );
+      },
+    });
+  });
+  expect(await client.getAgentJobs({ id: firstId, graphqlId })).toEqual({
+    connectedAt: Date.parse(runnableAt),
+    complete: false,
+    jobs: [
+      {
+        ...projected,
+        exitStatus: 0,
+        signal: null,
+        signalReason: null,
+        canceledBy: null,
+        id: jobId,
+        outcome: "soft-failed",
+      },
+      {
+        ...projected,
+        exitStatus: -1,
+        signal: "SIGTERM",
+        signalReason: "agent_stop",
+        canceledBy: "Example User",
+        id: canceledJobId,
+        outcome: "canceled",
+      },
+    ],
+  });
+  await expect(
+    client.getAgentJobs({ id: firstId, graphqlId: "another-agent" }),
+  ).rejects.toThrow("invalid-response");
+  const claim = { organization, jobId, queueId, appId: "app" };
+  expect(
+    await client.getSharedJobs([
+      { ...claim, queueId: secondId },
+      { ...claim, organization: "another-org" },
+      { ...claim, jobId: canceledJobId },
+      { ...claim, jobId: secondId },
+      { ...claim, jobId: firstId },
+      { ...claim, jobId: queueId },
+    ]),
+  ).toMatchObject([
+    null,
+    null,
+    { outcome: "canceled", canceledBy: "Example User", region: "DE" },
+    null,
+    null,
+    null,
+  ]);
 });
 
 test("reserves low GraphQL quota for status reads and stops retrying analytics", async () => {
   let statusReads = 0;
   let jobReads = 0;
-  await withRegistration(
-    async (request) => {
-      if ((await graphql(request)).query.includes("AgentStatus")) {
-        statusReads++;
-        return agentReply(
-          {},
-          {
-            headers: {
-              "RateLimit-User-Remaining": "900",
-              "RateLimit-User-Reset": "30",
-            },
-          },
-        );
-      }
-      jobReads++;
-      return Response.json(
+  const { client, registration } = await registeredClient(async (request) => {
+    if ((await graphql(request)).query.includes("AgentStatus")) {
+      statusReads++;
+      return agentReply(
         {},
-        { status: 429, headers: { "Retry-After": "0" } },
-      );
-    },
-    async (client, registration) => {
-      await expectFailure(client.getAgentJobs(registration), "rate-limited");
-      expect(jobReads).toBe(1);
-      await client.getAgentStatus(registration);
-      await expectFailure(client.getAgentJobs(registration), "rate-limited");
-      await client.getAgentStatus(registration);
-      expect(statusReads).toBe(2);
-      expect(jobReads).toBe(1);
-    },
-  );
-
-  for (const remaining of ["3950", "4160"]) {
-    await withRegistration(
-      async (request) => {
-        expect((await graphql(request)).query).toContain("AgentStatus");
-        return agentReply(
-          {},
-          {
-            headers: {
-              "RateLimit-Remaining": remaining,
-              "RateLimit-Reset": "30",
-            },
+        {
+          headers: {
+            "RateLimit-User-Remaining": "900",
+            "RateLimit-User-Reset": "30",
           },
-        );
-      },
-      async (client, registration) => {
-        await client.getAgentStatus(registration);
-        await expectFailure(client.getAgentJobs(registration), "rate-limited");
-      },
+        },
+      );
+    }
+    jobReads++;
+    return Response.json({}, { status: 429, headers: { "Retry-After": "0" } });
+  });
+  await expectFailure(client.getAgentJobs(registration), "rate-limited");
+  expect(jobReads).toBe(1);
+  await client.getAgentStatus(registration);
+  await expectFailure(client.getAgentJobs(registration), "rate-limited");
+  await client.getAgentStatus(registration);
+  expect(statusReads).toBe(2);
+  expect(jobReads).toBe(1);
+
+  const refusesJobsWith = async (remaining: string) => {
+    const limited = await registeredClient(async (request) => {
+      expect((await graphql(request)).query).toContain("AgentStatus");
+      return agentReply(
+        {},
+        {
+          headers: {
+            "RateLimit-Remaining": remaining,
+            "RateLimit-Reset": "30",
+          },
+        },
+      );
+    });
+    await limited.client.getAgentStatus(limited.registration);
+    await expectFailure(
+      limited.client.getAgentJobs(limited.registration),
+      "rate-limited",
     );
-  }
+  };
+  await refusesJobsWith("3950");
+  await refusesJobsWith("4160");
 });
 
 const preflightQueue = {
@@ -1062,48 +988,44 @@ test("queue scaling reads only matched, unpaused self-hosted queue metrics", asy
     metrics,
   };
   let current: unknown = node;
-  await withFixture(
-    async (request) => {
-      if (request.method === "GET")
-        return Response.json({
-          id: queueId,
-          graphql_id: graphqlId,
-          key: node.key,
-        });
-      const body = await graphql(request);
-      expect(body.variables).toEqual({ id: graphqlId });
-      expect(body.query).toContain("waitingJobsCount");
-      return Response.json({ data: { node: current } });
-    },
-    async (client) => {
-      const read = () =>
-        client.getQueueDemand({
-          clusterId: firstId,
-          queueId,
-          queueKey: node.key,
-        });
-      expect(await read()).toEqual({
-        at: Date.parse(metrics.timestamp),
-        jobs: 3,
+  const client = readClient(async (request) => {
+    if (request.method === "GET")
+      return Response.json({
+        id: queueId,
+        graphql_id: graphqlId,
+        key: node.key,
       });
-      for (const change of [
-        { dispatchPaused: true },
-        { hosted: true },
-        { uuid: firstId },
-        { metrics: null },
-        { metrics: { ...metrics, timestamp: "bad" } },
-        { metrics: { ...metrics, runningJobsCount: -1 } },
-      ]) {
-        current = { ...node, ...change };
-        await expectFailure(read());
-      }
-    },
-  );
+    const body = await graphql(request);
+    expect(body.variables).toEqual({ id: graphqlId });
+    expect(body.query).toContain("waitingJobsCount");
+    return Response.json({ data: { node: current } });
+  });
+  const read = () =>
+    client.getQueueDemand({
+      clusterId: firstId,
+      queueId,
+      queueKey: node.key,
+    });
+  expect(await read()).toEqual({
+    at: Date.parse(metrics.timestamp),
+    jobs: 3,
+  });
+  for (const change of [
+    { dispatchPaused: true },
+    { hosted: true },
+    { uuid: firstId },
+    { metrics: null },
+    { metrics: { ...metrics, timestamp: "bad" } },
+    { metrics: { ...metrics, runningJobsCount: -1 } },
+  ]) {
+    current = { ...node, ...change };
+    await expectFailure(read());
+  }
 });
 
 test("status aliases share one request and reject mismatched agent identities independently", async () => {
   let reads = 0;
-  await withRegistration(
+  const { client, registration: first } = await registeredClient(
     async (request) => {
       reads++;
       const payload = await graphql(request);
@@ -1116,16 +1038,14 @@ test("status aliases share one request and reject mismatched agent identities in
         data: { a0: graphqlAgent(), a1: graphqlAgent() },
       });
     },
-    async (client, first) => {
-      const result = await client.getAgentStatuses([
-        first,
-        { ...first, id: secondId },
-      ]);
-      expect(result[0]?.paused).toBe(true);
-      expect(result[1]).toBeNull();
-      expect(reads).toBe(1);
-    },
   );
+  const result = await client.getAgentStatuses([
+    first,
+    { ...first, id: secondId },
+  ]);
+  expect(result[0]?.paused).toBe(true);
+  expect(result[1]).toBeNull();
+  expect(reads).toBe(1);
 });
 
 const relayAgentId = (id: string) =>
@@ -1182,88 +1102,81 @@ test("lists and reads real Buildkite REST agent payloads without graphql_id and 
     job: { uuid: jobId },
   };
 
-  await withFixture(
-    async (request) => {
-      const url = new URL(request.url);
-      if (request.method === "GET") {
-        if (url.pathname === agentsPath) return Response.json([realisticFirst]);
-        if (url.pathname === `${agentsPath}/${firstId}`)
-          return Response.json(realisticFirst);
-        if (url.pathname === `${agentsPath}/${secondId}`)
-          return Response.json(realisticSecond);
-        return new Response(null, { status: 404 });
-      }
-      const payload = await graphql(request);
-      if (payload.query.includes("AgentAnalyticsJobs")) {
-        return agentJobsReply({
-          id: derivedFirstGraphqlId,
-          connectedAt: "2026-11-28T07:00:00Z",
-          jobs: { pageInfo: { hasNextPage: false }, edges: [] },
-        });
-      }
-      if (payload.query.includes("AgentStatuses")) {
-        return Response.json({
-          data: {
-            a0: busyAgent,
-            a1: {
-              ...unpaused,
-              id: derivedSecondGraphqlId,
-              uuid: secondId,
-              connectionState: "DISCONNECTED",
-            },
+  const client = readClient(async (request) => {
+    const url = new URL(request.url);
+    if (request.method === "GET") {
+      if (url.pathname === agentsPath) return Response.json([realisticFirst]);
+      if (url.pathname === `${agentsPath}/${firstId}`)
+        return Response.json(realisticFirst);
+      if (url.pathname === `${agentsPath}/${secondId}`)
+        return Response.json(realisticSecond);
+      return new Response(null, { status: 404 });
+    }
+    const payload = await graphql(request);
+    if (payload.query.includes("AgentAnalyticsJobs")) {
+      return agentJobsReply({
+        id: derivedFirstGraphqlId,
+        connectedAt: "2026-11-28T07:00:00Z",
+        jobs: { pageInfo: { hasNextPage: false }, edges: [] },
+      });
+    }
+    if (payload.query.includes("AgentStatuses")) {
+      return Response.json({
+        data: {
+          a0: busyAgent,
+          a1: {
+            ...unpaused,
+            id: derivedSecondGraphqlId,
+            uuid: secondId,
+            connectionState: "DISCONNECTED",
           },
-        });
-      }
-      return agentReply(busyAgent);
-    },
-    async (client) => {
-      const listed = await client.listAgents(queueId);
-      expect(listed).toEqual([
-        { ...projectedAgent, graphqlId: derivedFirstGraphqlId },
-      ]);
-
-      const single = await client.getAgent(firstId);
-      expect(single.graphqlId).toBe(derivedFirstGraphqlId);
-
-      const reconciled = await client.reconcileAgents(queueId, [
-        firstId,
-        secondId,
-      ]);
-      expect(reconciled.listed).toHaveLength(1);
-      expect(reconciled.directlyChecked.get(secondId)).toMatchObject({
-        id: secondId,
-        graphqlId: derivedSecondGraphqlId,
-        connectionState: "disconnected",
+        },
       });
+    }
+    return agentReply(busyAgent);
+  });
+  const listed = await client.listAgents(queueId);
+  expect(listed).toEqual([
+    { ...projectedAgent, graphqlId: derivedFirstGraphqlId },
+  ]);
 
-      const status = await client.getAgentStatus(single);
-      expect(status).toMatchObject({
-        connectionState: "connected",
-        activity: { kind: "busy", jobId },
-        paused: false,
-      });
+  const single = await client.getAgent(firstId);
+  expect(single.graphqlId).toBe(derivedFirstGraphqlId);
 
-      const batch = await client.getAgentStatuses([
-        single,
-        reconciled.directlyChecked.get(secondId)!,
-      ]);
-      expect(batch[0]).toMatchObject({
-        connectionState: "connected",
-        activity: { kind: "busy", jobId },
-      });
-      expect(batch[1]).toMatchObject({
-        connectionState: "disconnected",
-        activity: { kind: "offline" },
-      });
+  const reconciled = await client.reconcileAgents(queueId, [firstId, secondId]);
+  expect(reconciled.listed).toHaveLength(1);
+  expect(reconciled.directlyChecked.get(secondId)).toMatchObject({
+    id: secondId,
+    graphqlId: derivedSecondGraphqlId,
+    connectionState: "disconnected",
+  });
 
-      const jobs = await client.getAgentJobs(single);
-      expect(jobs).toEqual({
-        connectedAt: Date.parse("2026-11-28T07:00:00Z"),
-        complete: true,
-        jobs: [],
-      });
-    },
-  );
+  const status = await client.getAgentStatus(single);
+  expect(status).toMatchObject({
+    connectionState: "connected",
+    activity: { kind: "busy", jobId },
+    paused: false,
+  });
+
+  const batch = await client.getAgentStatuses([
+    single,
+    reconciled.directlyChecked.get(secondId)!,
+  ]);
+  expect(batch[0]).toMatchObject({
+    connectionState: "connected",
+    activity: { kind: "busy", jobId },
+  });
+  expect(batch[1]).toMatchObject({
+    connectionState: "disconnected",
+    activity: { kind: "offline" },
+  });
+
+  const jobs = await client.getAgentJobs(single);
+  expect(jobs).toEqual({
+    connectedAt: Date.parse("2026-11-28T07:00:00Z"),
+    complete: true,
+    jobs: [],
+  });
 });
 
 test.each([
@@ -1274,22 +1187,20 @@ test.each([
 ] as const)(
   "rejects malformed non-null graphql_id (%s) in REST agent payloads",
   async (_label, badGraphqlId) => {
-    await withFixture(
-      () =>
-        Response.json([{ ...firstRegistration(), graphql_id: badGraphqlId }]),
-      (client) => expectFailure(client.listAgents(queueId)),
+    const client = readClient(() =>
+      Response.json([{ ...firstRegistration(), graphql_id: badGraphqlId }]),
     );
+    await expectFailure(client.listAgents(queueId));
   },
 );
 
 test("rejects GraphQL status whose global ID does not match the derived Relay agent ID", async () => {
   const { graphql_id: _omitted, ...withoutGraphqlId } = firstRegistration();
-  await withRegistration(
+  const { client, registration } = await registeredClient(
     () => agentReply({ id: relayAgentId(secondId) }),
-    (client, registration) =>
-      expectFailure(client.getAgentStatus(registration)),
     withoutGraphqlId,
   );
+  await expectFailure(client.getAgentStatus(registration));
 });
 
 test("listAgents respects AbortSignal and first-page timeout budget", async () => {
@@ -1335,62 +1246,46 @@ test("listAgents stops at interactive maxPages and continues remaining pages in 
       Awaited<ReturnType<BuildkiteReadClient["listAgents"]>>
     >();
   const pagesSeen: string[] = [];
-  await withFixture(
-    (request) => {
-      const page = new URL(request.url).searchParams.get("page") ?? "1";
-      pagesSeen.push(page);
-      if (page === "1")
-        return agentsPage(
-          [firstRegistration()],
-          `${restOrigin}${agentsPath}?page=2`,
-        );
-      return Response.json([
-        { ...firstRegistration(), id: secondId, name: "ci-linux-02" },
-      ]);
-    },
-    async (client) => {
-      const interactive = await client.listAgents(queueId, {
-        maxPages: 1,
-        onBackgroundComplete: (all) => bgDone.resolve(all),
-      });
-      expect(interactive.map(({ id }) => id)).toEqual([firstId]);
-      const background = await bgDone.promise;
-      expect(background.map(({ id }) => id)).toEqual([firstId, secondId]);
-    },
-  );
+  const client = readClient((request) => {
+    const page = new URL(request.url).searchParams.get("page") ?? "1";
+    pagesSeen.push(page);
+    if (page === "1")
+      return agentsPage(
+        [firstRegistration()],
+        `${restOrigin}${agentsPath}?page=2`,
+      );
+    return Response.json([
+      { ...firstRegistration(), id: secondId, name: "ci-linux-02" },
+    ]);
+  });
+  const interactive = await client.listAgents(queueId, {
+    maxPages: 1,
+    onBackgroundComplete: (all) => bgDone.resolve(all),
+  });
+  expect(interactive.map(({ id }) => id)).toEqual([firstId]);
+  const background = await bgDone.promise;
+  expect(background.map(({ id }) => id)).toEqual([firstId, secondId]);
   expect(pagesSeen).toEqual(["1", "2"]);
 });
 
 test("listAgents defaults to complete pagination for control-loop/engine callers without opt-in interactive budgets", async () => {
   const totalPages = 7;
   const pagesSeen: number[] = [];
-  await withFixture(
-    (request) => {
-      const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
-      pagesSeen.push(page);
-      const id = `00000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
-      return agentsPage(
-        [{ ...firstRegistration(), id, name: `ci-linux-${page}` }],
-        page < totalPages
-          ? `${restOrigin}${agentsPath}?page=${page + 1}`
-          : undefined,
-      );
-    },
-    async (client) => {
-      const all = await client.listAgents(queueId);
-      expect(all).toHaveLength(totalPages);
-    },
-  );
+  const client = readClient((request) => {
+    const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
+    pagesSeen.push(page);
+    const id = `00000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
+    return agentsPage(
+      [{ ...firstRegistration(), id, name: `ci-linux-${page}` }],
+      page < totalPages
+        ? `${restOrigin}${agentsPath}?page=${page + 1}`
+        : undefined,
+    );
+  });
+  const all = await client.listAgents(queueId);
+  expect(all).toHaveLength(totalPages);
   expect(pagesSeen).toEqual([1, 2, 3, 4, 5, 6, 7]);
 });
-
-const withWriteFixture = (
-  handler: Handler,
-  exercise: (client: BuildkiteWriteClient) => Promise<void>,
-) =>
-  serve(handler, (fetch) =>
-    exercise(new BuildkiteWriteClient({ organization, token, fetch })),
-  );
 
 function liveJob(
   id: string,
@@ -1453,24 +1348,19 @@ const queueLookup = (...nodes: { id: string; uuid: string }[]) =>
   });
 
 /** Answer the cluster queue lookup that scopes live job reads. */
-const withLiveFixture = (
+const liveClient = (
   handler: (
     body: Awaited<ReturnType<typeof graphql>>,
     request: Request,
   ) => Response,
-  exercise: (client: BuildkiteReadClient) => Promise<void>,
   meter?: ApiMeter,
 ) =>
-  withFixture(
-    async (request) => {
-      const body = await graphql(request);
-      return body.query.includes("LiveJobQueues")
-        ? queueLookup({ id: liveQueueGraphqlId, uuid: liveQueueId })
-        : handler(body, request);
-    },
-    exercise,
-    meter,
-  );
+  readClient(async (request) => {
+    const body = await graphql(request);
+    return body.query.includes("LiveJobQueues")
+      ? queueLookup({ id: liveQueueGraphqlId, uuid: liveQueueId })
+      : handler(body, request);
+  }, meter);
 
 function liveJobsPage(
   nodes: unknown[],
@@ -1500,12 +1390,10 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   const observations: string[] = [];
   const buildUrl = "https://buildkite.com/runner-pilot/app/builds/42";
 
-  await withLiveFixture(
+  const client = liveClient(
     ({ query, variables }, request) => {
       const url = new URL(request.url);
-      requests.push(
-        `${request.method} ${request.headers.get("X-Fixture-Origin")}${url.pathname}`,
-      );
+      requests.push(`${request.method} ${url.origin}${url.pathname}`);
       expect(variables).toEqual({
         slug: organization,
         queues: [liveQueueGraphqlId],
@@ -1580,101 +1468,99 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         }),
       ]);
     },
-    async (client) => {
-      const snapshot = await client.listLiveJobs({ queues: liveQueues });
-      expect(snapshot.running).toHaveLength(1);
-      expect(snapshot.running[0]).toMatchObject({
-        id: runningId,
-        graphqlId: "Job---201",
-        buildId: "00000000-0000-4000-8000-000000000101",
-        buildNumber: 42,
-        pipelineSlug: "app",
-        pipelineName: "App CI",
-        repository: "acme/app",
-        label: ":test_tube: Unit tests",
-        state: "running",
-        queue: "ci-linux",
-        queueId: liveQueueId,
-        agentQueryRules: ["arch=amd64"],
-        agentId: firstId,
-        agentName: "ci-linux-01",
-        queuedAt: Date.parse("2026-12-15T10:00:00Z"),
-        startedAt: Date.parse("2026-12-15T10:00:10Z"),
-        stepKey: "unit",
-        webUrl: `${buildUrl}#${runningId}`,
-      });
-      expect(snapshot.running[0]).not.toHaveProperty("acquisitionOrder");
-      const queue = "ci-linux";
-      expect(
-        snapshot.waiting.map((job) => ({
-          id: job.id,
-          priority: job.priority,
-          webUrl: job.webUrl,
-          queue: job.queue,
-          queueId: job.queueId,
-          order: job.acquisitionOrder,
-        })),
-      ).toEqual([
-        {
-          id: waitHighId,
-          priority: 10,
-          webUrl: `${buildUrl}#${waitHighId}`,
-          queue,
-          queueId: undefined,
-          order: 2,
-        },
-        {
-          id: waitLowId,
-          priority: 0,
-          webUrl: `${buildUrl}#${waitLowId}`,
-          queue,
-          queueId: liveQueueId,
-          order: 1,
-        },
-      ]);
-      expect(snapshot.recentFailed[1]).toMatchObject({
-        queue: "ci-linux",
-        queueId: liveQueueId,
-      });
-
-      expect(
-        snapshot.recentFailed.map((j) => ({
-          id: j.id,
-          state: j.state,
-          reason: j.failureReason,
-          signal: j.signal,
-          signalReason: j.signalReason,
-          canceledBy: j.canceledBy,
-        })),
-      ).toEqual([
-        {
-          id: canceledId,
-          state: "canceled",
-          reason: "Canceled",
-          signal: "SIGTERM",
-          signalReason: "cancel",
-          canceledBy: "Example User",
-        },
-        {
-          id: failedId,
-          state: "failed",
-          reason: "Exited with status 137 (killed / out of memory)",
-          signal: "SIGKILL",
-          signalReason: null,
-          canceledBy: null,
-        },
-      ]);
-      expect(snapshot.running[0]).toMatchObject({
-        signal: null,
-        signalReason: null,
-        canceledBy: null,
-      });
-    },
     (purpose, api = "REST") =>
       () => {
         observations.push(`${purpose}/${api}`);
       },
   );
+  const snapshot = await client.listLiveJobs({ queues: liveQueues });
+  expect(snapshot.running).toHaveLength(1);
+  expect(snapshot.running[0]).toMatchObject({
+    id: runningId,
+    graphqlId: "Job---201",
+    buildId: "00000000-0000-4000-8000-000000000101",
+    buildNumber: 42,
+    pipelineSlug: "app",
+    pipelineName: "App CI",
+    repository: "acme/app",
+    label: ":test_tube: Unit tests",
+    state: "running",
+    queue: "ci-linux",
+    queueId: liveQueueId,
+    agentQueryRules: ["arch=amd64"],
+    agentId: firstId,
+    agentName: "ci-linux-01",
+    queuedAt: Date.parse("2026-12-15T10:00:00Z"),
+    startedAt: Date.parse("2026-12-15T10:00:10Z"),
+    stepKey: "unit",
+    webUrl: `${buildUrl}#${runningId}`,
+  });
+  expect(snapshot.running[0]).not.toHaveProperty("acquisitionOrder");
+  const queue = "ci-linux";
+  expect(
+    snapshot.waiting.map((job) => ({
+      id: job.id,
+      priority: job.priority,
+      webUrl: job.webUrl,
+      queue: job.queue,
+      queueId: job.queueId,
+      order: job.acquisitionOrder,
+    })),
+  ).toEqual([
+    {
+      id: waitHighId,
+      priority: 10,
+      webUrl: `${buildUrl}#${waitHighId}`,
+      queue,
+      queueId: undefined,
+      order: 2,
+    },
+    {
+      id: waitLowId,
+      priority: 0,
+      webUrl: `${buildUrl}#${waitLowId}`,
+      queue,
+      queueId: liveQueueId,
+      order: 1,
+    },
+  ]);
+  expect(snapshot.recentFailed[1]).toMatchObject({
+    queue: "ci-linux",
+    queueId: liveQueueId,
+  });
+
+  expect(
+    snapshot.recentFailed.map((j) => ({
+      id: j.id,
+      state: j.state,
+      reason: j.failureReason,
+      signal: j.signal,
+      signalReason: j.signalReason,
+      canceledBy: j.canceledBy,
+    })),
+  ).toEqual([
+    {
+      id: canceledId,
+      state: "canceled",
+      reason: "Canceled",
+      signal: "SIGTERM",
+      signalReason: "cancel",
+      canceledBy: "Example User",
+    },
+    {
+      id: failedId,
+      state: "failed",
+      reason: "Exited with status 137 (killed / out of memory)",
+      signal: "SIGKILL",
+      signalReason: null,
+      canceledBy: null,
+    },
+  ]);
+  expect(snapshot.running[0]).toMatchObject({
+    signal: null,
+    signalReason: null,
+    canceledBy: null,
+  });
   expect(requests).toEqual(
     Array.from({ length: 3 }, () => `POST ${graphQLOrigin}/v1`),
   );
@@ -1694,50 +1580,43 @@ test("listLiveJobs resolves queue labels without making unsupported jobs acquira
       clusterQueue: null,
     }),
   ];
-  await withLiveFixture(
-    ({ query }) => liveJobsPage(query.includes("SCHEDULED") ? jobs : []),
-    async (client) => {
-      const { waiting } = await client.listLiveJobs({ queues: liveQueues });
-      expect(waiting.map((job) => job.queue)).toEqual([
-        "ci-linux",
-        "ci-linux",
-        "ci-linux",
-        null,
-      ]);
-      for (const job of waiting)
-        expect(job).not.toHaveProperty("acquisitionOrder");
-    },
+  const client = liveClient(({ query }) =>
+    liveJobsPage(query.includes("SCHEDULED") ? jobs : []),
   );
+  const { waiting } = await client.listLiveJobs({ queues: liveQueues });
+  expect(waiting.map((job) => job.queue)).toEqual([
+    "ci-linux",
+    "ci-linux",
+    "ci-linux",
+    null,
+  ]);
+  for (const job of waiting) expect(job).not.toHaveProperty("acquisitionOrder");
 });
 
 test("listLiveJobs reads only the pools' cluster queues and looks up their GraphQL IDs once", async () => {
   const lookups: unknown[] = [];
   const scopes: unknown[] = [];
-  await withFixture(
-    async (request) => {
-      const { query, variables } = await graphql(request);
-      if (!query.includes("LiveJobQueues")) {
-        scopes.push(variables.queues);
-        return liveJobsPage([]);
-      }
-      lookups.push(variables.cluster);
-      return queueLookup(
-        { id: "ClusterQueue---other", uuid: firstId },
-        { id: liveQueueGraphqlId, uuid: liveQueueId.toUpperCase() },
-      );
-    },
-    async (client) => {
-      // Without pools there is nothing to ask Buildkite.
-      expect(await client.listLiveJobs({ queues: [] })).toEqual({
-        running: [],
-        waiting: [],
-        recentFailed: [],
-      });
-      expect(lookups).toEqual([]);
-      await client.listLiveJobs({ queues: liveQueues, force: true });
-      await client.listLiveJobs({ queues: liveQueues, force: true });
-    },
-  );
+  const client = readClient(async (request) => {
+    const { query, variables } = await graphql(request);
+    if (!query.includes("LiveJobQueues")) {
+      scopes.push(variables.queues);
+      return liveJobsPage([]);
+    }
+    lookups.push(variables.cluster);
+    return queueLookup(
+      { id: "ClusterQueue---other", uuid: firstId },
+      { id: liveQueueGraphqlId, uuid: liveQueueId.toUpperCase() },
+    );
+  });
+  // Without pools there is nothing to ask Buildkite.
+  expect(await client.listLiveJobs({ queues: [] })).toEqual({
+    running: [],
+    waiting: [],
+    recentFailed: [],
+  });
+  expect(lookups).toEqual([]);
+  await client.listLiveJobs({ queues: liveQueues, force: true });
+  await client.listLiveJobs({ queues: liveQueues, force: true });
   expect(lookups).toEqual([liveQueues[0]?.clusterId]);
   expect(scopes).toEqual(Array.from({ length: 6 }, () => [liveQueueGraphqlId]));
 });
@@ -1754,8 +1633,9 @@ test("listLiveJobs reports a token that can't use GraphQL or see the organizatio
   ] as const;
   await Promise.all(
     cases.map(([response, kind]) =>
-      withFixture(response, (client) =>
-        expectFailure(client.listLiveJobs({ queues: liveQueues }), kind),
+      expectFailure(
+        readClient(response).listLiveJobs({ queues: liveQueues }),
+        kind,
       ),
     ),
   );
@@ -1771,70 +1651,66 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
   let remaining = "4900";
   try {
     at("10:00:00");
-    await withLiveFixture(
-      ({ query }) => {
-        const failed = query.includes("passed: false");
-        reads.push(
-          failed
-            ? "failed"
-            : query.includes("state: [RUNNING]")
-              ? "running"
-              : "waiting",
-        );
-        return liveJobsPage(
-          failed
-            ? [liveJob(failedId, "FINISHED", { build: { state: "FAILED" } })]
-            : [],
-          {
-            headers: {
-              "RateLimit-User-Remaining": remaining,
-              "RateLimit-User-Reset": "120",
-            },
+    const client = liveClient(({ query }) => {
+      const failed = query.includes("passed: false");
+      reads.push(
+        failed
+          ? "failed"
+          : query.includes("state: [RUNNING]")
+            ? "running"
+            : "waiting",
+      );
+      return liveJobsPage(
+        failed
+          ? [liveJob(failedId, "FINISHED", { build: { state: "FAILED" } })]
+          : [],
+        {
+          headers: {
+            "RateLimit-User-Remaining": remaining,
+            "RateLimit-User-Reset": "120",
           },
-        );
-      },
-      async (client) => {
-        const failedReads = () => reads.filter((r) => r === "failed").length;
-        const failedIds = async (force = false) =>
-          (
-            await client.listLiveJobs({ queues: liveQueues, force })
-          ).recentFailed.map((j) => j.id);
+        },
+      );
+    });
+    const failedReads = () => reads.filter((r) => r === "failed").length;
+    const failedIds = async (force = false) =>
+      (
+        await client.listLiveJobs({ queues: liveQueues, force })
+      ).recentFailed.map((j) => j.id);
 
-        expect(await failedIds()).toEqual([failedId]);
-        at("10:00:59");
-        expect(await failedIds()).toEqual([failedId]);
-        expect(failedReads()).toBe(1);
-        at("10:01:00");
-        await client.listLiveJobs({ queues: liveQueues });
-        expect(failedReads()).toBe(2);
+    expect(await failedIds()).toEqual([failedId]);
+    at("10:00:59");
+    expect(await failedIds()).toEqual([failedId]);
+    expect(failedReads()).toBe(1);
+    at("10:01:00");
+    await client.listLiveJobs({ queues: liveQueues });
+    expect(failedReads()).toBe(2);
 
-        // This read leaves 1,000 points, inside the reserve kept for scaling.
-        remaining = "1000";
-        await client.listLiveJobs({ queues: liveQueues });
-        const sent = reads.length;
-        const waiting = client.listLiveJobs({ queues: liveQueues });
-        await expect(waiting).rejects.toMatchObject({ kind: "rate-limited" });
-        const { retryAfterMs } = (await waiting.catch((e: unknown) => e)) as {
-          retryAfterMs: number;
-        };
-        expect(retryAfterMs).toBeGreaterThan(110_000);
-        expect(retryAfterMs).toBeLessThanOrEqual(120_000);
-        expect(reads).toHaveLength(sent);
+    // This read leaves 1,000 points, inside the reserve kept for scaling.
+    remaining = "1000";
+    await client.listLiveJobs({ queues: liveQueues });
+    const sent = reads.length;
+    const waiting = client.listLiveJobs({ queues: liveQueues });
+    await expect(waiting).rejects.toMatchObject({ kind: "rate-limited" });
+    const { retryAfterMs } = (await waiting.catch((e: unknown) => e)) as {
+      retryAfterMs: number;
+    };
+    expect(retryAfterMs).toBeGreaterThan(110_000);
+    expect(retryAfterMs).toBeLessThanOrEqual(120_000);
+    expect(reads).toHaveLength(sent);
 
-        // A job action still reads everything, recent failures included.
-        expect(await failedIds(true)).toEqual([failedId]);
-        expect(reads.slice(sent).toSorted()).toEqual([
-          "failed",
-          "running",
-          "waiting",
-        ]);
+    // A job action still reads everything, recent failures included.
+    expect(await failedIds(true)).toEqual([failedId]);
+    expect(reads.slice(sent).toSorted()).toEqual([
+      "failed",
+      "running",
+      "waiting",
+    ]);
 
-        at("10:03:01");
-        remaining = "4900";
-        await client.listLiveJobs({ queues: liveQueues });
-        expect(reads).toHaveLength(sent + 6);
-      },
-    );
+    at("10:03:01");
+    remaining = "4900";
+    await client.listLiveJobs({ queues: liveQueues });
+    expect(reads).toHaveLength(sent + 6);
   } finally {
     setSystemTime();
   }
@@ -1849,24 +1725,25 @@ const appJobPath = (buildNumber: number) =>
   `/v2/organizations/${organization}/pipelines/app/builds/${buildNumber}/jobs/${jobId}`;
 
 /** Answer each write by the last part of its path and list what was sent. */
-async function recordWrites(
+function recordWrites(
   answers: Record<
     string,
     (body: { priority?: number } | null, path: string) => Response
   >,
-  exercise: (client: BuildkiteWriteClient) => Promise<void>,
 ) {
   const sent: { request: string; body: unknown }[] = [];
-  await withWriteFixture(async (request) => {
+  const fetch = localProvider(async (request) => {
     const path = new URL(request.url).pathname;
     const text = await request.text();
     const body = text ? JSON.parse(text) : null;
     sent.push({ request: `${request.method} ${path}`, body });
     const answer = answers[path.slice(path.lastIndexOf("/") + 1)];
     return answer ? answer(body, path) : unexpectedRead();
-  }, exercise);
-  return sent;
+  });
+  const client = new BuildkiteWriteClient({ organization, token, fetch });
+  return { client, sent };
 }
+
 const noContent = () => new Response(null, { status: 204 });
 
 /** Buildkite's answer when a job is queued again on the build's page. */
@@ -1879,44 +1756,40 @@ test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls
   const newJobId = "00000000-0000-4000-8000-000000000399";
   let inPlaceSupported = true;
 
-  const sent = await recordWrites(
-    {
-      priority: (body) =>
-        inPlaceSupported
-          ? Response.json({ id: jobId, priority: body?.priority })
-          : Response.json({ message: "Not supported" }, { status: 404 }),
-      cancel: noContent,
-      retry: () => Response.json(requeued(newJobId, 42)),
-    },
-    async (client) => {
-      const reprioritize = (priority: number, allowFallback?: boolean) =>
-        client.reprioritizeJob({
-          ...appJob(42),
-          priority,
-          ...(allowFallback ? { allowFallback } : {}),
-        });
-      expect(await reprioritize(25)).toEqual({
-        status: "reprioritized",
-        priority: 25,
-        fallbackUsed: false,
-      });
+  const { client, sent } = recordWrites({
+    priority: (body) =>
+      inPlaceSupported
+        ? Response.json({ id: jobId, priority: body?.priority })
+        : Response.json({ message: "Not supported" }, { status: 404 }),
+    cancel: noContent,
+    retry: () => Response.json(requeued(newJobId, 42)),
+  });
+  const reprioritize = (priority: number, allowFallback?: boolean) =>
+    client.reprioritizeJob({
+      ...appJob(42),
+      priority,
+      ...(allowFallback ? { allowFallback } : {}),
+    });
+  expect(await reprioritize(25)).toEqual({
+    status: "reprioritized",
+    priority: 25,
+    fallbackUsed: false,
+  });
 
-      inPlaceSupported = false;
-      expect(await reprioritize(50)).toMatchObject({
-        status: "unsupported-in-place",
-        priority: 50,
-        fallbackUsed: false,
-      });
+  inPlaceSupported = false;
+  expect(await reprioritize(50)).toMatchObject({
+    status: "unsupported-in-place",
+    priority: 50,
+    fallbackUsed: false,
+  });
 
-      expect(await reprioritize(50, true)).toEqual({
-        status: "reprioritized",
-        priority: 50,
-        fallbackUsed: true,
-        newJobId,
-        newJobUrl: requeued(newJobId, 42).web_url,
-      });
-    },
-  );
+  expect(await reprioritize(50, true)).toEqual({
+    status: "reprioritized",
+    priority: 50,
+    fallbackUsed: true,
+    newJobId,
+    newJobUrl: requeued(newJobId, 42).web_url,
+  });
 
   expect(sent.map(({ request }) => request)).toEqual([
     `PUT ${appJobPath(42)}/priority`,
@@ -1930,14 +1803,12 @@ test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls
 
 test("cancelJob falls back to GraphQL mutation when REST cancel returns 404", async () => {
   const jobTypeCommand = { uuid: jobId, state: "CANCELED" };
-  const sent = await recordWrites(
-    {
-      cancel: () => new Response(null, { status: 404 }),
-      v1: () =>
-        Response.json({ data: { jobTypeCommandCancel: { jobTypeCommand } } }),
-    },
-    (client) => client.cancelJob({ ...appJob(7), graphqlId: "Job---gql" }),
-  );
+  const { client, sent } = recordWrites({
+    cancel: () => new Response(null, { status: 404 }),
+    v1: () =>
+      Response.json({ data: { jobTypeCommandCancel: { jobTypeCommand } } }),
+  });
+  await client.cancelJob({ ...appJob(7), graphqlId: "Job---gql" });
   expect(sent.map(({ request }) => request)).toEqual([
     `PUT ${appJobPath(7)}/cancel`,
     "POST /v1",
@@ -1949,40 +1820,36 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
   const retriedA = "00000000-0000-4000-8000-000000000501";
   const retriedB = "00000000-0000-4000-8000-000000000502";
 
-  const sent = await recordWrites(
-    {
-      retry: (_body, path) => {
-        const id = path.includes(jobId)
-          ? retriedA
-          : path.includes(secondJob) && retriedB;
-        return id ? Response.json(requeued(id, 9)) : unexpectedRead();
-      },
+  const { client, sent } = recordWrites({
+    retry: (_body, path) => {
+      const id = path.includes(jobId)
+        ? retriedA
+        : path.includes(secondJob) && retriedB;
+      return id ? Response.json(requeued(id, 9)) : unexpectedRead();
     },
-    async (client) => {
-      const single = await client.retryJob({
-        ...appJob(9),
-        highPriority: true,
-      });
-      expect(single).toEqual({
-        jobId: retriedA,
-        originalJobId: jobId,
-        buildNumber: 9,
-        pipelineSlug: "app",
-        webUrl: requeued(retriedA, 9).web_url,
-        priority: 100,
-        highPriority: true,
-      });
+  });
+  const single = await client.retryJob({
+    ...appJob(9),
+    highPriority: true,
+  });
+  expect(single).toEqual({
+    jobId: retriedA,
+    originalJobId: jobId,
+    buildNumber: 9,
+    pipelineSlug: "app",
+    webUrl: requeued(retriedA, 9).web_url,
+    priority: 100,
+    highPriority: true,
+  });
 
-      const batch = await client.retryFailedJobsInBuild({
-        pipelineSlug: "app",
-        buildNumber: 9,
-        jobIds: [jobId, secondJob],
-        highPriority: false,
-      });
-      expect(batch.retried.map((r) => r.jobId)).toEqual([retriedA, retriedB]);
-      expect(batch.failed).toEqual([]);
-    },
-  );
+  const batch = await client.retryFailedJobsInBuild({
+    pipelineSlug: "app",
+    buildNumber: 9,
+    jobIds: [jobId, secondJob],
+    highPriority: false,
+  });
+  expect(batch.retried.map((r) => r.jobId)).toEqual([retriedA, retriedB]);
+  expect(batch.failed).toEqual([]);
 
   expect(sent.map(({ body }) => body)).toEqual([{ priority: 100 }, null, null]);
 });
@@ -1992,50 +1859,42 @@ test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", asyn
   const oldestJob = "00000000-0000-4000-8000-000000000702";
   const cursors: unknown[] = [];
 
-  await withLiveFixture(
-    ({ query, variables }) => {
-      if (!query.includes("SCHEDULED")) return liveJobsPage([]);
-      cursors.push(variables.after);
-      const first = variables.after === undefined;
-      return liveJobsPage(
-        [
-          liveJob(first ? newerJob : oldestJob, "SCHEDULED", {
-            runnableAt: `2026-12-15T${first ? "10:10" : "09:00"}:00Z`,
-          }),
-        ],
-        { endCursor: first ? "cursor-1" : null },
-      );
-    },
-    async (client) => {
-      const snapshot = await client.listLiveJobs({ queues: liveQueues });
-      expect(cursors).toEqual([undefined, "cursor-1"]);
-      expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
-    },
-  );
+  const client = liveClient(({ query, variables }) => {
+    if (!query.includes("SCHEDULED")) return liveJobsPage([]);
+    cursors.push(variables.after);
+    const first = variables.after === undefined;
+    return liveJobsPage(
+      [
+        liveJob(first ? newerJob : oldestJob, "SCHEDULED", {
+          runnableAt: `2026-12-15T${first ? "10:10" : "09:00"}:00Z`,
+        }),
+      ],
+      { endCursor: first ? "cursor-1" : null },
+    );
+  });
+  const snapshot = await client.listLiveJobs({ queues: liveQueues });
+  expect(cursors).toEqual([undefined, "cursor-1"]);
+  expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
 });
 
 test("reprioritizeJob returns structured requeue-failed status when fallback cancel succeeds but retry fails", async () => {
-  await recordWrites(
-    {
-      priority: () => Response.json({ message: "Not found" }, { status: 404 }),
-      cancel: noContent,
-      retry: () => Response.json({ message: "Unprocessable" }, { status: 422 }),
-    },
-    async (client) => {
-      const result = await client.reprioritizeJob({
-        ...appJob(42),
-        priority: 20,
-        allowFallback: true,
-      });
-      expect(result).toEqual({
-        status: "requeue-failed",
-        priority: 20,
-        fallbackUsed: true,
-        canceled: true,
-        reason: "conflict",
-      });
-    },
-  );
+  const { client } = recordWrites({
+    priority: () => Response.json({ message: "Not found" }, { status: 404 }),
+    cancel: noContent,
+    retry: () => Response.json({ message: "Unprocessable" }, { status: 422 }),
+  });
+  const result = await client.reprioritizeJob({
+    ...appJob(42),
+    priority: 20,
+    allowFallback: true,
+  });
+  expect(result).toEqual({
+    status: "requeue-failed",
+    priority: 20,
+    fallbackUsed: true,
+    canceled: true,
+    reason: "conflict",
+  });
 });
 
 test("API usage counts each attempted request, including retries, GraphQL errors and writes, with each error's cause", async () => {
@@ -2129,22 +1988,18 @@ test("a GraphQL error only on the build's cancel actor keeps the agent's jobs wi
   const responses = [
     [actorError(canceledByPath)],
     [actorError(canceledByPath), actorError([...canceledByPath, "name"])],
-  ].map((errors) =>
-    withFixture(
-      () => canceledAgentJobs(errors),
-      async (client) => {
-        const { jobs } = await client.getAgentJobs({ id: firstId, graphqlId });
-        expect(jobs).toHaveLength(1);
-        expect(jobs[0]).toMatchObject({
-          id: canceledJobId,
-          outcome: "canceled",
-          signal: "SIGTERM",
-          signalReason: "cancel",
-          canceledBy: null,
-        });
-      },
-    ),
-  );
+  ].map(async (errors) => {
+    const client = readClient(() => canceledAgentJobs(errors));
+    const { jobs } = await client.getAgentJobs({ id: firstId, graphqlId });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      id: canceledJobId,
+      outcome: "canceled",
+      signal: "SIGTERM",
+      signalReason: "cancel",
+      canceledBy: null,
+    });
+  });
   await Promise.all(responses);
 });
 
@@ -2156,16 +2011,12 @@ test("any other GraphQL error still fails the agent jobs read", async () => {
     [{ message: "Field 'canceledBy' doesn't exist on type 'Build'" }],
     [{ message: "Bad path", path: "canceledBy" }],
     [],
-  ].map((errors) =>
-    withFixture(
-      () => canceledAgentJobs(errors),
-      async (client) => {
-        await expect(
-          client.getAgentJobs({ id: firstId, graphqlId }),
-        ).rejects.toThrow("invalid-response");
-      },
-    ),
-  );
+  ].map(async (errors) => {
+    const client = readClient(() => canceledAgentJobs(errors));
+    await expect(
+      client.getAgentJobs({ id: firstId, graphqlId }),
+    ).rejects.toThrow("invalid-response");
+  });
   await Promise.all(responses);
 });
 
@@ -2179,18 +2030,12 @@ test("a GraphQL error only on the cancel actor keeps recent failures, and any ot
     build: { state: "CANCELED", canceledBy: null },
   });
   const read = async (errors: unknown[]) => {
-    let failed: BuildkiteLiveJob[] = [];
-    await withLiveFixture(
-      ({ query }) =>
-        query.includes("passed: false")
-          ? liveJobsPage([node], { errors })
-          : liveJobsPage([]),
-      async (client) => {
-        failed = (await client.listLiveJobs({ queues: liveQueues }))
-          .recentFailed;
-      },
+    const client = liveClient(({ query }) =>
+      query.includes("passed: false")
+        ? liveJobsPage([node], { errors })
+        : liveJobsPage([]),
     );
-    return failed;
+    return (await client.listLiveJobs({ queues: liveQueues })).recentFailed;
   };
   const path = ["organization", "jobs", "edges", 0, "node", "build"];
   const kept = await read([actorError([...path, "canceledBy"])]);
