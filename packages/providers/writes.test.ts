@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   BuildkiteWriteClient,
   MAX_PAUSE_TIMEOUT_MINUTES,
@@ -9,9 +9,7 @@ import {
   type RunnerAppRequest,
 } from "./bunny.ts";
 import { ProviderWriteError, type ProviderFetch } from "./http.ts";
-import { localProvider, stopLocalProviders } from "./tests/local-provider.ts";
-
-afterEach(stopLocalProviders);
+import { localProvider } from "./tests/local-provider.ts";
 
 interface Seen {
   method: string;

@@ -1,12 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   BunnyClient,
   isBunnyContainerReady,
   probeBunnyPermissions,
 } from "./bunny.ts";
-import { localProvider, stopLocalProviders } from "./tests/local-provider.ts";
-
-afterEach(stopLocalProviders);
+import { localProvider } from "./tests/local-provider.ts";
 
 const fixtureKey = "fixture-access-key";
 const bucket = "2026-11-28T12:00:00Z";

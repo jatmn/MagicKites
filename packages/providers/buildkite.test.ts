@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import {
   BuildkiteReadClient,
   BuildkiteWriteClient,
@@ -6,9 +6,7 @@ import {
   type BuildkiteRegistration,
 } from "./buildkite.ts";
 import type { ApiMeter } from "./http.ts";
-import { localProvider, stopLocalProviders } from "./tests/local-provider.ts";
-
-afterEach(stopLocalProviders);
+import { localProvider } from "./tests/local-provider.ts";
 
 const organization = "runner-pilot";
 const token = "fixture-token";
