@@ -123,6 +123,7 @@ import {
   type SidebarNavExpansion,
   type SidebarNavGroup,
 } from "./sidebar-nav.tsx";
+import { hides, shows } from "../tests/markup.ts";
 
 afterEach(() => {
   clearToasts();
@@ -223,15 +224,10 @@ describe("apps/web/ui shared layer", () => {
       </PageShell>,
     );
 
-    expect(html).toContain('data-slot="page-shell"');
-    expect(html).toContain('data-slot="page-header"');
-    expect(html).toContain('id="pool-heading"');
-    expect(html).toContain('href="#/pools"');
-    expect(html).toContain('aria-current="page"');
-    expect(html).toContain("Healthy");
-    expect(html).toContain("New pool");
-    expect(html).toContain('data-slot="side-menu"');
-    expect(html).toContain('href="#/pools/linux/settings/scaling"');
+    shows(html, 'data-slot="page-shell"', 'data-slot="page-header"');
+    shows(html, 'id="pool-heading"', 'href="#/pools"', 'aria-current="page"');
+    shows(html, "Healthy", "New pool", 'data-slot="side-menu"');
+    shows(html, 'href="#/pools/linux/settings/scaling"');
   });
 
   test("labelled switches are compact without an outer pill; the track shows the state", () => {
@@ -244,12 +240,9 @@ describe("apps/web/ui shared layer", () => {
       html,
       /<button[^>]*data-slot="labeled-switch"[^>]*>/,
     );
-    expect(root).toContain("border-0");
-    expect(root).toContain("bg-transparent");
-    expect(root).toContain("p-0");
+    shows(root, "border-0", "bg-transparent", "p-0");
     // A 24px hit area without the pill, and hover feedback on the track.
-    expect(root).toContain("min-h-6");
-    expect(root).toContain("data-[state=on]:text-[var(--accent)]");
+    shows(root, "min-h-6", "data-[state=on]:text-[var(--accent)]");
     for (const cls of root) {
       expect(cls).not.toMatch(/^(rounded-full|min-h-9|py-|ps-|pe-)/);
       expect(cls).not.toMatch(/(^|:)border-\[var|(^|:)bg-\[var/);
@@ -258,14 +251,10 @@ describe("apps/web/ui shared layer", () => {
       html,
       /<span[^>]*data-slot="labeled-switch-track"[^>]*>/,
     );
-    expect(track).toContain("rounded-full");
-    expect(track).toContain("h-4");
-    expect(track).toContain("group-enabled:group-hover:ring-2");
-    expect(track).toContain("bg-[var(--quiet-border)]");
-    expect(track).toContain("group-data-[state=on]:bg-[var(--accent-border)]");
-    expect(track).toContain(
-      "group-data-[state=draining]:bg-[var(--warn-border)]",
-    );
+    shows(track, "rounded-full", "h-4", "group-enabled:group-hover:ring-2");
+    shows(track, "bg-[var(--quiet-border)]");
+    shows(track, "group-data-[state=on]:bg-[var(--accent-border)]");
+    shows(track, "group-data-[state=draining]:bg-[var(--warn-border)]");
     expect(html).toContain(">On<");
   });
 
@@ -295,12 +284,9 @@ describe("apps/web/ui shared layer", () => {
       </StatCardGrid>,
     );
 
-    expect(html).toContain('data-slot="stat-card-grid"');
-    expect(html).toContain('data-slot="stat-card"');
-    expect(html).toContain('data-tone="good"');
-    expect(html).toContain('data-tone="critical"');
-    expect(html).toContain('href="#/runners"');
-    expect(html).toContain("Across 3 pools");
+    shows(html, 'data-slot="stat-card-grid"', 'data-slot="stat-card"');
+    shows(html, 'data-tone="good"', 'data-tone="critical"', 'href="#/runners"');
+    shows(html, "Across 3 pools");
     expect(html).toMatch(
       /<button[^>]*data-slot="tooltip-trigger"[^>]*type="button"[^>]*aria-label="Runners currently reporting to the manager\."[^>]*><svg[^>]*aria-hidden="true"/,
     );
@@ -326,19 +312,14 @@ describe("apps/web/ui shared layer", () => {
     expect(low).toContain(
       'role="meter" aria-label="Memory use" aria-valuemin="0" aria-valuemax="100" aria-valuenow="4" aria-valuetext="4 MB / 100 MB"',
     );
-    expect(low).toContain('data-level="low"');
-    expect(low).toContain('stroke-dasharray="4 100"');
-    expect(low).toContain("stroke-[var(--accent)]");
-    expect(low).toContain("stroke-[var(--meter-track)]");
-    expect(low).toContain('title="4 MB / 100 MB"');
+    shows(low, 'data-level="low"', 'stroke-dasharray="4 100"');
+    shows(low, "stroke-[var(--accent)]", "stroke-[var(--meter-track)]");
+    shows(low, 'title="4 MB / 100 MB"');
     const elevated = gauge(75);
-    expect(elevated).toContain('data-level="elevated"');
-    expect(elevated).toContain("stroke-[var(--warn-border)]");
+    shows(elevated, 'data-level="elevated"', "stroke-[var(--warn-border)]");
     const over = gauge(150);
-    expect(over).toContain('data-level="high"');
-    expect(over).toContain('aria-valuenow="100"');
-    expect(over).toContain('stroke-dasharray="100 100"');
-    expect(over).toContain("stroke-[var(--error)]");
+    shows(over, 'data-level="high"', 'aria-valuenow="100"');
+    shows(over, 'stroke-dasharray="100 100"', "stroke-[var(--error)]");
     // A tiny non-zero reading stays visible; zero draws only the track.
     expect(gauge(0.1, 1000)).toContain('stroke-dasharray="2 100"');
     expect(gauge(0)).not.toContain("stroke-dasharray");
@@ -366,14 +347,13 @@ describe("apps/web/ui shared layer", () => {
         valueText="1.9 cores / 2 cores · 95%"
       />,
     );
-    expect(html).toContain('data-slot="utilization-bar" data-level="high"');
-    expect(html).toContain("<span>1.9 cores / 2 cores · 95%</span>");
+    shows(html, 'data-slot="utilization-bar" data-level="high"');
+    shows(html, "<span>1.9 cores / 2 cores · 95%</span>");
     expect(html).toContain(
       'role="meter" aria-label="Runner CPU use" aria-valuemin="0" aria-valuemax="2" aria-valuenow="1.9" aria-valuetext="1.9 cores / 2 cores · 95%"',
     );
-    expect(html).toContain("bg-[var(--meter-track)]");
-    expect(html).toContain("bg-[var(--error)]");
-    expect(html).toContain('style="width:95%"');
+    shows(html, "bg-[var(--meter-track)]", "bg-[var(--error)]");
+    shows(html, 'style="width:95%"');
     expect(
       renderToStaticMarkup(
         <UtilizationBar
@@ -388,12 +368,10 @@ describe("apps/web/ui shared layer", () => {
 
   test("ShareBar shows a part's share of a whole above a neutral accent bar", () => {
     const html = renderToStaticMarkup(<ShareBar value={95} total={100} />);
-    expect(html).toContain('data-slot="share-bar"');
-    expect(html).toContain("<span>95%</span>");
-    expect(html).toContain('aria-hidden="true"');
-    expect(html).toContain("bg-[var(--accent)]");
-    expect(html).not.toContain("bg-[var(--error)]");
-    expect(html).toContain('style="width:95%"');
+    shows(html, 'data-slot="share-bar"', "<span>95%</span>");
+    shows(html, 'aria-hidden="true"', "bg-[var(--accent)]");
+    shows(html, 'style="width:95%"');
+    hides(html, "bg-[var(--error)]");
     // A tiny share stays visible; zero draws no fill.
     expect(renderToStaticMarkup(<ShareBar value={1} total={1000} />)).toContain(
       'style="width:2%"',
@@ -472,13 +450,11 @@ describe("apps/web/ui shared layer", () => {
     );
     expect(renderToStaticMarkup(<InfoTip>{0}</InfoTip>)).toBe("0");
     const zero = renderToStaticMarkup(<InfoTip text="Exact zero">{0}</InfoTip>);
-    expect(zero).toContain("decoration-dotted");
-    expect(zero).toContain(">0</button>");
+    shows(zero, "decoration-dotted", ">0</button>");
     const html = renderToStaticMarkup(
       <InfoTip text="Exact price">$0.01</InfoTip>,
     );
-    expect(html).toContain('aria-label="Exact price"');
-    expect(html).toContain(">$0.01</button>");
+    shows(html, 'aria-label="Exact price"', ">$0.01</button>");
   });
 
   test("compact actions share sizing across buttons and links", () => {
@@ -494,9 +470,8 @@ describe("apps/web/ui shared layer", () => {
       </ActionButton>,
     ]) {
       const html = renderToStaticMarkup(control);
-      expect(html).toContain("min-h-7");
-      expect(html).not.toContain("min-h-9");
-      expect(html).toContain("text-[length:var(--text-xs)]");
+      shows(html, "min-h-7", "text-[length:var(--text-xs)]");
+      hides(html, "min-h-9");
     }
     expect(
       renderToStaticMarkup(<IconButton label="Refresh" icon="refresh" />),
@@ -506,9 +481,7 @@ describe("apps/web/ui shared layer", () => {
   test("dialog headers wrap long unbroken names without widening the action row", () => {
     const label = "A".repeat(129);
     const html = renderToStaticMarkup(<DialogHeader>{label}</DialogHeader>);
-    expect(html).toContain("min-w-0");
-    expect(html).toContain("wrap-anywhere");
-    expect(html).toContain(label);
+    shows(html, "min-w-0", "wrap-anywhere", label);
   });
 
   test("fixed stat grids do not inherit auto-fit widths on narrow screens", () => {
@@ -542,10 +515,9 @@ describe("apps/web/ui shared layer", () => {
         />
       </StatCardGrid>,
     );
-    expect(html).toContain("xl:grid-cols-6");
-    expect(html).not.toContain("auto-fit");
-    expect(html).toContain('data-slot="stat-detail" class="wrap-anywhere');
-    expect(html).not.toContain("truncate");
+    shows(html, "xl:grid-cols-6");
+    shows(html, 'data-slot="stat-detail" class="wrap-anywhere');
+    hides(html, "auto-fit", "truncate");
   });
 
   test("StatusBadge supports all fixed semantic tones and stale hollow indicator", () => {
@@ -572,8 +544,7 @@ describe("apps/web/ui shared layer", () => {
     for (const tone of tones) {
       expect(html).toContain(`data-tone="${tone}"`);
     }
-    expect(html).toContain('data-size="compact"');
-    expect(html).toContain("border-current bg-transparent");
+    shows(html, 'data-size="compact"', "border-current bg-transparent");
   });
 
   test("DataTable renders aligned columns, unavailable note, and EmptyState fallback", () => {
@@ -619,10 +590,8 @@ describe("apps/web/ui shared layer", () => {
       />,
     );
 
-    expect(filledHtml).toContain("Runner pools");
-    expect(filledHtml).toContain("text-right tabular-nums");
-    expect(filledHtml).toContain("Queue counts unavailable");
-    expect(filledHtml).toContain("Not reported");
+    shows(filledHtml, "Runner pools", "text-right tabular-nums");
+    shows(filledHtml, "Queue counts unavailable", "Not reported");
     expect(filledHtml).toContain(
       '</table></div><p data-slot="data-table-footnote" class="text-[length:var(--text-xs)] text-[var(--muted)]">Counts refresh every minute. <a href="https://example.org/docs">Docs</a></p>',
     );
@@ -640,10 +609,9 @@ describe("apps/web/ui shared layer", () => {
         }}
       />,
     );
-    expect(emptyHtml).toContain('data-slot="empty-state"');
-    expect(emptyHtml).toContain("No pools configured");
-    expect(emptyHtml).toContain('href="#/pools/new"');
-    expect(emptyHtml).not.toContain("<table");
+    shows(emptyHtml, 'data-slot="empty-state"', "No pools configured");
+    shows(emptyHtml, 'href="#/pools/new"');
+    hides(emptyHtml, "<table");
 
     const rawTableHtml = renderToStaticMarkup(
       <Table>
@@ -693,9 +661,8 @@ describe("apps/web/ui shared layer", () => {
         ]}
       />,
     );
-    expect(html).toContain("Needs attention");
-    expect(html).toContain('data-severity="critical"');
-    expect(html).toContain('data-severity="attention"');
+    shows(html, "Needs attention", 'data-severity="critical"');
+    shows(html, 'data-severity="attention"');
     // Whole rows are tinted by severity, not just a left sliver.
     expect(html).toMatch(
       /<li[^>]*class="[^"]*bg-\[var\(--error-soft\)\][^"]*"[^>]*data-severity="critical"|<li[^>]*data-severity="critical"[^>]*class="[^"]*bg-\[var\(--error-soft\)\]/,
@@ -703,9 +670,8 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toMatch(
       /<li[^>]*class="[^"]*bg-\[var\(--warn-soft\)\][^"]*"[^>]*data-severity="attention"|<li[^>]*data-severity="attention"[^>]*class="[^"]*bg-\[var\(--warn-soft\)\]/,
     );
-    expect(html).not.toContain("bg-[var(--paper)]");
-    expect(html).toContain('href="#/pools/pool-a"');
-    expect(html).toContain("All alerts");
+    hides(html, "bg-[var(--paper)]");
+    shows(html, 'href="#/pools/pool-a"', "All alerts");
   });
 
   test("choice cards use native radio groups and collapsed form fields remain mounted on request", () => {
@@ -721,8 +687,7 @@ describe("apps/web/ui shared layer", () => {
     );
     expect(html.match(/type="radio"/g)).toHaveLength(2);
     expect(html.match(/name="size"/g)).toHaveLength(2);
-    expect(html).toContain('checked=""');
-    expect(html).toContain('disabled=""');
+    shows(html, 'checked=""', 'disabled=""');
   });
 
   test("TechnicalDetails stays collapsed by default and renders items when open", () => {
@@ -733,9 +698,8 @@ describe("apps/web/ui shared layer", () => {
         items={[{ label: "Image digest", value: "sha256:abc123" }]}
       />,
     );
-    expect(closedHtml).toContain("Technical details");
-    expect(closedHtml).toContain('data-state="closed"');
-    expect(closedHtml).not.toContain("sha256:abc123");
+    shows(closedHtml, "Technical details", 'data-state="closed"');
+    hides(closedHtml, "sha256:abc123");
 
     const openHtml = renderToStaticMarkup(
       <TechnicalDetails
@@ -743,9 +707,7 @@ describe("apps/web/ui shared layer", () => {
         items={[{ label: "Image digest", value: "sha256:abc123" }]}
       />,
     );
-    expect(openHtml).toContain('data-state="open"');
-    expect(openHtml).toContain("Image digest");
-    expect(openHtml).toContain("sha256:abc123");
+    shows(openHtml, 'data-state="open"', "Image digest", "sha256:abc123");
   });
 
   test("Disclosure is a bordered accordion with a full-width trigger row and separated content", () => {
@@ -757,21 +719,16 @@ describe("apps/web/ui shared layer", () => {
     const classOf = (slot: string) =>
       classList(html, new RegExp(`<[^>]*data-slot="${slot}"[^>]*>`));
     const root = classOf("disclosure");
-    expect(root).toContain("border");
-    expect(root).toContain("border-[var(--border)]");
-    expect(root).toContain("rounded-[var(--radius)]");
-    expect(root).not.toContain("justify-items-start");
+    shows(root, "border", "border-[var(--border)]", "rounded-[var(--radius)]");
+    hides(root, "justify-items-start");
     // The trigger row is surfaced at the tile level for the surface it sits on.
     expect(classOf("disclosure-header")).toContain("bg-[var(--tile)]");
     const trigger = classOf("disclosure-trigger");
-    expect(trigger).toContain("flex-1");
-    expect(trigger).toContain("px-3");
-    expect(trigger).toContain("text-[var(--ink)]");
-    expect(trigger).not.toContain("p-0");
+    shows(trigger, "flex-1", "px-3", "text-[var(--ink)]");
+    hides(trigger, "p-0");
     const content = classOf("disclosure-content");
-    expect(content).toContain("border-t");
-    expect(content).toContain("p-3");
-    expect(content).not.toContain("ps-5");
+    shows(content, "border-t", "p-3");
+    hides(content, "ps-5");
     expect(html).toContain('aria-expanded="false"');
     expect(html).toMatch(
       /<svg[^>]*aria-hidden="true"[^>]*>[\s\S]*Advanced scaling/,
@@ -785,10 +742,9 @@ describe("apps/web/ui shared layer", () => {
         items={[{ label: "Job ID", value: "7" }]}
       />,
     );
-    expect(details).toContain('data-slot="technical-details-trigger"');
-    expect(details).toContain('data-slot="technical-details-header"');
-    expect(details).toContain(`class="${trigger.join(" ")}"`);
-    expect(details).toContain('data-slot="detail-list"');
+    shows(details, 'data-slot="technical-details-trigger"');
+    shows(details, 'data-slot="technical-details-header"');
+    shows(details, `class="${trigger.join(" ")}"`, 'data-slot="detail-list"');
 
     // A help tip sits beside the trigger, never inside the trigger button.
     const helped = renderToStaticMarkup(
@@ -862,9 +818,7 @@ describe("apps/web/ui shared layer", () => {
     );
     const items = html.split('role="menuitemcheckbox"').slice(1);
     expect(items).toHaveLength(2);
-    expect(items[0]).toContain('aria-checked="true"');
-    expect(items[0]).toContain("<svg");
-    expect(items[0]).toContain("text-[var(--accent)]");
+    shows(items[0], 'aria-checked="true"', "<svg", "text-[var(--accent)]");
     expect(items[1]).toContain('aria-checked="false"');
     expect(items[1]).not.toContain("<svg");
   });
@@ -889,11 +843,9 @@ describe("apps/web/ui shared layer", () => {
         </TableBody>
       </Table>,
     );
-    expect(html).toContain('data-slot="details-sheet-trigger"');
-    expect(html).toContain('aria-label="Usage for May"');
-    expect(html).toContain('aria-haspopup="dialog"');
-    expect(html).not.toContain("Jobs");
-    expect(html).not.toContain("disclosure");
+    shows(html, 'data-slot="details-sheet-trigger"');
+    shows(html, 'aria-label="Usage for May"', 'aria-haspopup="dialog"');
+    hides(html, "Jobs", "disclosure");
   });
 
   test("EntityLink links a live pool or runner and labels a deleted one with a tip", () => {
@@ -916,10 +868,8 @@ describe("apps/web/ui shared layer", () => {
           pool-a
         </EntityLink>,
       );
-      expect(html).not.toContain("<a");
-      expect(html).not.toContain("href=");
-      expect(html).toContain(`data-hint="${tip}"`);
-      expect(html).toContain(`data-deleted="${deleted}"`);
+      hides(html, "<a", "href=");
+      shows(html, `data-hint="${tip}"`, `data-deleted="${deleted}"`);
       // Assistive technology reads the tip as the label's description.
       expect(html).toMatch(/data-deleted="[^"]+"[^>]*aria-describedby="[^"]+"/);
       expect(html).toContain(`>${tip}</span>`);
@@ -932,9 +882,8 @@ describe("apps/web/ui shared layer", () => {
         <CardTitle>Danger zone</CardTitle>
       </Card>,
     );
-    expect(html).toContain('data-tone="danger"');
-    expect(html).toContain("border border-[var(--danger)]");
-    expect(html).not.toContain("border-[var(--border)]");
+    shows(html, 'data-tone="danger"', "border border-[var(--danger)]");
+    hides(html, "border-[var(--border)]");
   });
 
   test("cards pad their content, stat values follow the label, and table rows stay compact", () => {
@@ -943,13 +892,11 @@ describe("apps/web/ui shared layer", () => {
         <CardTitle>Pool activity</CardTitle>
       </Card>,
     );
-    expect(card).toContain("p-[var(--panel-space)]");
-    expect(card).toContain("border border-[var(--border)]");
-    expect(card).toContain("gap-[var(--space-3)]");
+    shows(card, "p-[var(--panel-space)]", "border border-[var(--border)]");
+    shows(card, "gap-[var(--space-3)]");
 
     const stat = renderToStaticMarkup(<StatCard label="Busy" value={2} />);
-    expect(stat).not.toContain("mt-auto");
-    expect(stat).not.toContain("min-h-");
+    hides(stat, "mt-auto", "min-h-");
 
     const table = renderToStaticMarkup(
       <Table>
@@ -984,10 +931,8 @@ describe("apps/web/ui shared layer", () => {
       renderToStaticMarkup(<StatCard label="Busy" value={2} href="#/fleet" />),
       /<a[^>]*data-slot="stat-card"[^>]*>|<div[^>]*data-slot="stat-card"[^>]*>/,
     );
-    expect(linked).toContain(
-      "hover:bg-[color-mix(in_srgb,var(--tile)_92%,var(--ink))]",
-    );
-    expect(linked).not.toContain("hover:bg-[var(--paper)]");
+    shows(linked, "hover:bg-[color-mix(in_srgb,var(--tile)_92%,var(--ink))]");
+    hides(linked, "hover:bg-[var(--paper)]");
     expect(
       renderToStaticMarkup(
         <Card>
@@ -1007,16 +952,9 @@ describe("apps/web/ui shared layer", () => {
       renderToStaticMarkup(<Panel>CPU 2 of 4</Panel>),
       /<div[^>]*data-slot="panel"[^>]*>/,
     );
-    for (const cls of [
-      "rounded-[var(--radius)]",
-      "border",
-      "border-[var(--border)]",
-      "bg-[var(--tile)]",
-    ]) {
-      expect(panel).toContain(cls);
-    }
-    expect(panel).not.toContain("bg-[var(--surface)]");
-    expect(panel).not.toContain("bg-[var(--paper)]");
+    shows(panel, "rounded-[var(--radius)]", "border", "border-[var(--border)]");
+    shows(panel, "bg-[var(--tile)]");
+    hides(panel, "bg-[var(--surface)]", "bg-[var(--paper)]");
     expect(
       renderToStaticMarkup(
         <Card>
@@ -1061,9 +999,7 @@ describe("apps/web/ui shared layer", () => {
       expect(select).toContain(shared);
       expect(button).toContain(shared);
     }
-    expect(select).toContain("appearance-none");
-    expect(select).toContain("pr-8");
-    expect(select).toContain("w-fit");
+    shows(select, "appearance-none", "pr-8", "w-fit");
     const compact = renderToStaticMarkup(
       <NativeSelect variant="compact">
         <option>1</option>
@@ -1129,27 +1065,20 @@ describe("apps/web/ui shared layer", () => {
       </FormSection>,
     );
 
-    expect(html).toContain('data-slot="form-section"');
-    expect(html).toContain("Must be at least 1");
+    shows(html, 'data-slot="form-section"', "Must be at least 1");
     expect(html).toMatch(
       /<button[^>]*type="button"[^>]*aria-label="Maximum runners help"[^>]*><svg/,
     );
-    expect(html).toContain(
-      'id="max-runners-help">Limit the number of runners.</span>',
-    );
-    expect(html).toContain('data-slot="input"');
-    expect(html).toContain('data-slot="textarea"');
-    expect(html).toContain('data-slot="native-select"');
-    expect(html).toContain('data-slot="switch"');
-    expect(html).toContain('data-state="checked"');
-    expect(html).toContain('data-slot="checkbox"');
-    expect(html).toContain('data-slot="select-trigger"');
+    shows(html, 'id="max-runners-help">Limit the number of runners.</span>');
+    shows(html, 'data-slot="input"', 'data-slot="textarea"');
+    shows(html, 'data-slot="native-select"', 'data-slot="switch"');
+    shows(html, 'data-state="checked"', 'data-slot="checkbox"');
+    shows(html, 'data-slot="select-trigger"');
   });
 
   test("empty status alerts stay mounted without an empty box", () => {
     const html = renderToStaticMarkup(<Alert>{""}</Alert>);
-    expect(html).toContain('role="status"');
-    expect(html).toContain('class="sr-only"');
+    shows(html, 'role="status"', 'class="sr-only"');
     expect(renderToStaticMarkup(<Alert>Saved</Alert>)).not.toContain("sr-only");
   });
 
@@ -1172,10 +1101,8 @@ describe("apps/web/ui shared layer", () => {
         </Alert>
       </>,
     );
-    expect(html).toContain('data-tone="neutral"');
-    expect(html).toContain('data-tone="muted"');
-    expect(html).toContain("border-[var(--accent-border)]");
-    expect(html).toContain("border-[var(--danger)]");
+    shows(html, 'data-tone="neutral"', 'data-tone="muted"');
+    shows(html, "border-[var(--accent-border)]", "border-[var(--danger)]");
   });
 
   test("Radix overlays, tabs, alerts, breadcrumb, skeleton, and card subcomponents render cleanly", () => {
@@ -1282,14 +1209,9 @@ describe("apps/web/ui shared layer", () => {
       </TooltipProvider>,
     );
 
-    expect(html).toContain('data-slot="card-header"');
-    expect(html).toContain('data-slot="card-footer"');
-    expect(html).toContain('data-slot="breadcrumb"');
-    expect(html).toContain('data-slot="alert"');
-    expect(html).toContain('role="alert"');
-    expect(html).toContain('data-slot="tabs"');
-    expect(html).toContain("Live jobs");
-    expect(html).toContain('data-slot="skeleton-rows"');
+    shows(html, 'data-slot="card-header"', 'data-slot="card-footer"');
+    shows(html, 'data-slot="breadcrumb"', 'data-slot="alert"', 'role="alert"');
+    shows(html, 'data-slot="tabs"', "Live jobs", 'data-slot="skeleton-rows"');
   });
 
   test("SidebarNav renders groups and skips empty groups", () => {
@@ -1320,12 +1242,9 @@ describe("apps/web/ui shared layer", () => {
       />,
     );
 
-    expect(html).toContain('data-slot="sidebar-nav"');
-    expect(html).toContain("min-[68rem]:grid");
-    expect(html).toContain('data-group="overview"');
-    expect(html).toContain("Overview");
-    expect(html).toContain('aria-current="page"');
-    expect(html).not.toContain("Hidden");
+    shows(html, 'data-slot="sidebar-nav"', "min-[68rem]:grid");
+    shows(html, 'data-group="overview"', "Overview", 'aria-current="page"');
+    hides(html, "Hidden");
   });
 
   test("SidebarNav tree opens the branches around the current item and marks the path", () => {
@@ -1428,12 +1347,10 @@ describe("apps/web/ui shared layer", () => {
     expect(getToastSnapshot()).toHaveLength(2);
 
     const html = renderToStaticMarkup(<Toaster />);
-    expect(html).toContain('data-slot="toast-viewport"');
-    expect(html).toContain('title="Dismiss notification"');
-    expect(html).toContain("Could not save release");
-    expect(html).toContain("Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.");
-    expect(html).toContain('data-tone="critical"');
-    expect(html).toContain("Pool saved");
+    shows(html, 'data-slot="toast-viewport"', 'title="Dismiss notification"');
+    shows(html, "Could not save release");
+    shows(html, "Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.");
+    shows(html, 'data-tone="critical"', "Pool saved");
 
     dismissToast(firstId);
     expect(getToastSnapshot().map((item) => item.id)).toEqual([secondId]);
@@ -1455,30 +1372,15 @@ describe("apps/web/ui shared layer", () => {
     // Escape dismisses a toast only when unhandled and no dialog is open.
     const noDialogDoc = { querySelector: () => null };
     const openDialogDoc = { querySelector: () => ({}) as Element };
-    expect(
-      shouldDismissToastOnEscape(
-        { key: "Escape", defaultPrevented: false },
-        noDialogDoc,
-      ),
-    ).toBe(true);
-    expect(
-      shouldDismissToastOnEscape(
-        { key: "Escape", defaultPrevented: true },
-        noDialogDoc,
-      ),
-    ).toBe(false);
-    expect(
-      shouldDismissToastOnEscape(
-        { key: "Escape", defaultPrevented: false },
-        openDialogDoc,
-      ),
-    ).toBe(false);
-    expect(
-      shouldDismissToastOnEscape(
-        { key: "Enter", defaultPrevented: false },
-        noDialogDoc,
-      ),
-    ).toBe(false);
+    for (const [key, defaultPrevented, doc, dismisses] of [
+      ["Escape", false, noDialogDoc, true],
+      ["Escape", true, noDialogDoc, false],
+      ["Escape", false, openDialogDoc, false],
+      ["Enter", false, noDialogDoc, false],
+    ] as const)
+      expect(shouldDismissToastOnEscape({ key, defaultPrevented }, doc)).toBe(
+        dismisses,
+      );
 
     clearToasts();
     expect(getToastSnapshot()).toHaveLength(0);
@@ -1502,10 +1404,8 @@ test("CopyButton copies its value and reports blocked clipboards", async () => {
   const html = renderToStaticMarkup(
     <CopyButton value="https://ci.example.org/cb" label="Copy callback URL" />,
   );
-  expect(html).toContain('data-slot="copy-button"');
-  expect(html).toContain('aria-label="Copy callback URL"');
-  expect(html).toContain('type="button"');
-  expect(html).toContain("<span>Copy</span>");
+  shows(html, 'data-slot="copy-button"', 'aria-label="Copy callback URL"');
+  shows(html, 'type="button"', "<span>Copy</span>");
   const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const written: string[] = [];
   try {
@@ -1545,8 +1445,7 @@ test("CopyButton copies its value and reports blocked clipboards", async () => {
 
 test("phase timeline shares one origin and excludes invalid intervals", () => {
   const html = renderTimeline(40);
-  expect(html).toContain('aria-label="Example"');
-  expect(html).toContain('x="25%" width="50%"');
+  shows(html, 'aria-label="Example"', 'x="25%" width="50%"');
   expect(html.match(/<rect/g)).toHaveLength(1);
   for (const span of [0, null, NaN])
     expect(renderTimeline(span)).not.toContain("<svg");
