@@ -326,9 +326,7 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   const statusCell = (name: string) => cells(name).at(-2) ?? "";
   const actionCell = (name: string) => cells(name).at(-1) ?? "";
   expect(html).toMatch(/>Scale to zero<\/th>[\s\S]*?>Actions<\/th>/);
-  expect(actionCell("Idle Pool")).toContain(
-    'aria-label="Scale to zero for Idle Pool"',
-  );
+  shows(actionCell("Idle Pool"), 'aria-label="Scale to zero for Idle Pool"');
   expect(statusCell("Idle Pool")).not.toContain("status-badge");
   for (const [name, text] of [
     ["Lean Pool", "Already scales to zero"],
@@ -337,8 +335,7 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
     ["Zero Max Pool", "Set maximum runners first"],
   ] as const) {
     expect(statusCell(name)).toContain(text);
-    expect(actionCell(name)).not.toContain(text);
-    expect(actionCell(name)).not.toContain("Scale to zero");
+    hides(actionCell(name), text, "Scale to zero");
   }
   // Every Actions cell starts with Settings, so buttons line up row to row.
   for (const name of ["Idle Pool", "Lean Pool", "Zero Max Pool"]) {
@@ -723,8 +720,7 @@ test("Only Costs by region shows transfer for measured zero and multi-region tra
   expect(renderRegion(missing)).toContain("No transfer measurements");
   const small = regionalUsage(0.00006, [{ region: "DE", egressGb: 0.00006 }]);
   small.estimate.complete = false;
-  expect(renderRegion(small)).toContain("Partial coverage");
-  expect(renderRegion(small)).toContain("60 KB");
+  shows(renderRegion(small), "Partial coverage", "60 KB");
   const active = regionalUsage(4.5, [
     { region: "DE", egressGb: 3.5 },
     { region: "BR", egressGb: 1 },

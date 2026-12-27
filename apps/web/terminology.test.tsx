@@ -15,6 +15,7 @@ import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { RunnerSizing } from "./savings.tsx";
 import { describeScalingClamps } from "./settings-model.ts";
 import type { PoolJobInsightsView } from "./usage-model.ts";
+import { hides, shows } from "./tests/markup.ts";
 import {
   dashboardPool,
   snapshotContainer,
@@ -122,10 +123,9 @@ test("operator-facing UI components and messages use maximum wording instead of 
     agent: null,
   };
   const detailHtml = renderWithoutCeiling(<RunnerDiagnostics row={row} />);
-  expect(detailHtml).toContain("CPU used / limit");
-  expect(detailHtml).toContain("Memory used / limit");
-  expect(detailHtml).not.toContain("CPU used / Bunny pod maximum");
-  expect(detailHtml).not.toContain("RAM used / Bunny pod maximum");
+  shows(detailHtml, "CPU used / limit", "Memory used / limit");
+  hides(detailHtml, "CPU used / Bunny pod maximum");
+  hides(detailHtml, "RAM used / Bunny pod maximum");
 
   for (const [mode, expectedLabel] of [
     ["supervisor", "Enforced by runner"],
@@ -204,8 +204,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
       jobInsights={insights}
     />,
   );
-  expect(sizingHtml).toContain("Bunny&#x27;s maximum CPU");
-  expect(sizingHtml).toContain("Bunny&#x27;s maximum memory");
+  shows(sizingHtml, "Bunny&#x27;s maximum CPU", "Bunny&#x27;s maximum memory");
 
   expect(
     describePolicyIssues(

@@ -399,11 +399,9 @@ test("pool settings delete a pool only after a confirmation that names it and it
     onCancel: cancel,
     onConfirm: () => remove(pool),
   });
-  expect(textOf(dialog)).toContain("Delete pool pool-a?");
-  expect(textOf(dialog)).toContain(
-    "removes its 2 runners and their Bunny apps",
-  );
-  expect(textOf(dialog)).toContain("history under its name");
+  shows(textOf(dialog), "Delete pool pool-a?");
+  shows(textOf(dialog), "removes its 2 runners and their Bunny apps");
+  shows(textOf(dialog), "history under its name");
   const runnerTable = [...reactElements(dialog)].find(
     ({ type }) => type === DataTable,
   );

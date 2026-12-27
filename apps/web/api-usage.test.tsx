@@ -4,6 +4,7 @@ import type { ApiUsageReport } from "../../packages/control/store/api-usage.ts";
 import { safeAlertLink } from "./activity-model.ts";
 import { parseDashboardRoute } from "./dashboard-navigation.ts";
 import { ApiReport } from "./api-usage.tsx";
+import { shows } from "./tests/markup.ts";
 
 const graphql = { provider: "Buildkite", api: "GraphQL" } as const;
 const agentRest = { provider: "Buildkite", api: "REST" } as const;
@@ -82,26 +83,13 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
       { ...bunny, purpose: "fleet", cause: "No response", lastAt: 20_000 },
     ],
   });
-  for (const text of [
-    "80% used",
-    "20 of 100 remaining",
-    "Resets at ",
-    "20%",
-    'data-slot="stat-card"',
-    "42 points",
-    "No rate-limit headers reported",
-    "8 requests",
-    "Fleet observation",
-    "Jobs",
-    "6 requests · 1 rate-limited · 2 errors",
-    "75%",
-    "25%",
-    "Requests per minute",
-    "HTTP 503, No response",
-    'data-slot="status-badge" data-tone="critical"',
-  ]) {
-    expect(html).toContain(text);
-  }
+  shows(html, "80% used", "20 of 100 remaining", "Resets at ", "20%");
+  shows(html, 'data-slot="stat-card"', "42 points");
+  shows(html, "No rate-limit headers reported", "8 requests");
+  shows(html, "Fleet observation", "Jobs");
+  shows(html, "6 requests · 1 rate-limited · 2 errors", "75%", "25%");
+  shows(html, "Requests per minute", "HTTP 503, No response");
+  shows(html, 'data-slot="status-badge" data-tone="critical"');
 });
 
 test("API usage labels log reads separately from fleet observations", () => {

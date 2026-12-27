@@ -45,6 +45,7 @@ import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { Budgets } from "./budgets.tsx";
 import { type UsageResponse } from "./usage.tsx";
+import { hides, shows } from "./tests/markup.ts";
 import { noEndingDetails } from "./tests/finished-jobs.ts";
 import {
   dashboardPool,
@@ -915,9 +916,8 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
   // Single unified icon set in icons.tsx
   for (const name of Object.keys(iconPaths) as IconName[]) {
     const svg = renderToStaticMarkup(<Icon name={name} />);
-    expect(svg).toContain('viewBox="0 0 24 24"');
-    expect(svg).toContain('aria-hidden="true"');
-    expect(svg).toContain('stroke="currentColor"');
+    shows(svg, 'viewBox="0 0 24 24"', 'aria-hidden="true"');
+    shows(svg, 'stroke="currentColor"');
   }
 
   // Context sizes map cleanly to CSS classes and SVG dimensions
@@ -929,10 +929,9 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
     const html = renderToStaticMarkup(
       <IconButton icon={icon} size={size} label={label} />,
     );
-    expect(html).toContain(`icon-button-${size}`);
-    expect(html).toContain(`width="${pixels}" height="${pixels}"`);
-    expect(html).toContain("focus-visible:outline-3");
-    expect(html).toContain("focus-visible:outline-[var(--focus)]");
+    shows(html, `icon-button-${size}`, `width="${pixels}" height="${pixels}"`);
+    shows(html, "focus-visible:outline-3");
+    shows(html, "focus-visible:outline-[var(--focus)]");
   }
 
   // ActionButton renders icon + text consistently
@@ -941,9 +940,8 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
       Save settings
     </ActionButton>,
   );
-  expect(actionHtml).toContain("action-button");
-  expect(actionHtml).toContain('aria-hidden="true"');
-  expect(actionHtml).toContain("<span>Save settings</span>");
+  shows(actionHtml, "action-button", 'aria-hidden="true"');
+  shows(actionHtml, "<span>Save settings</span>");
 
   // RunnerTable renders ONE runner link and ONE external job link per row (no duplicate controls)
   const rows = containerRows([samplePool]);
@@ -1070,8 +1068,7 @@ test("Radix job action menus expose labelled triggers and keep actions closed un
     const trigger = html
       .match(/<button[^>]*>/g)
       ?.find((button) => button.includes(`aria-label="Actions for ${job}"`));
-    expect(trigger).toContain('aria-haspopup="menu"');
-    expect(trigger).toContain('aria-expanded="false"');
+    shows(trigger, 'aria-haspopup="menu"', 'aria-expanded="false"');
   }
   expect(html).not.toContain('role="menuitem"');
   const busy = renderToStaticMarkup(
@@ -1086,7 +1083,6 @@ test("Radix job action menus expose labelled triggers and keep actions closed un
       </DropdownMenuContent>
     </DropdownMenu>,
   );
-  expect(busy).toContain('disabled=""');
-  expect(busy).toContain('aria-expanded="false"');
-  expect(busy).not.toContain("Cancel");
+  shows(busy, 'disabled=""', 'aria-expanded="false"');
+  hides(busy, "Cancel");
 });

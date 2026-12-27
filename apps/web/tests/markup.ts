@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 
 /** Rendered markup, or the class list of one element. */
-type Rendered = string | readonly string[] | undefined;
+type Rendered = string | readonly string[] | null | undefined;
 
 /** The markup contains each text. A class list contains each class. */
 export function shows(html: Rendered, ...texts: string[]) {

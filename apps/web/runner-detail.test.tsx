@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ContainerRow } from "./fleet-model.ts";
 import { RunnerDetail, RunnerDiagnostics } from "./runner-detail.tsx";
+import { hides, shows } from "./tests/markup.ts";
 import {
   dashboardPool,
   snapshotContainer,
@@ -68,13 +69,11 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
       row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })}
     />,
   );
-  expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
-  expect(supervisorHtml).toContain(
-    "<dt>Memory pressure (10 s)</dt><dd>12%</dd>",
-  );
-  expect(supervisorHtml).not.toContain("Container memory");
-  expect(supervisorHtml).toContain("Enforced by runner");
-  expect(supervisorHtml).toContain('data-slot="status-badge" data-tone="good"');
+  shows(supervisorHtml, "<dt>Job memory in use</dt><dd>64 MB</dd>");
+  shows(supervisorHtml, "<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
+  shows(supervisorHtml, "Enforced by runner");
+  shows(supervisorHtml, 'data-slot="status-badge" data-tone="good"');
+  hides(supervisorHtml, "Container memory");
   expect(supervisorHtml.toLowerCase()).not.toContain("ceiling");
 
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
@@ -104,10 +103,8 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
 
 test("shows Awaiting limit report (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
   const html = renderToStaticMarkup(<RunnerDiagnostics row={makeRow(null)} />);
-  expect(html).toContain("<dt>Limit enforcement</dt>");
-  expect(html).toContain(">Awaiting limit report<");
-  expect(html).not.toContain(">Enforced<");
-  expect(html).not.toContain("Not enforced");
+  shows(html, "<dt>Limit enforcement</dt>", ">Awaiting limit report<");
+  hides(html, ">Enforced<", "Not enforced");
 });
 
 test("unready runner with unknown status explains the missing report and preserves read errors", () => {
@@ -123,8 +120,7 @@ test("unready runner with unknown status explains the missing report and preserv
   const html = renderToStaticMarkup(
     <RunnerDetail row={row} viewLogs={false} />,
   );
-  expect(html).toContain(">Unknown<");
-  expect(html).toContain(fallback);
+  shows(html, ">Unknown<", fallback);
   const failed = renderToStaticMarkup(
     <RunnerDetail
       row={{ ...row, pool: { ...row.pool, agentsReadable: false } }}
@@ -255,8 +251,7 @@ test("Runner details split the runner's own report into focused widgets", () => 
       /data-slot="card-title">[^<]*<\/h2><button[^>]*aria-label="Reported by the runner itself/,
     );
   }
-  expect(cards.get("Job usage")).toContain("128 MB");
-  expect(cards.get("Job usage")).toContain("3.3 CPU-seconds");
+  shows(cards.get("Job usage"), "128 MB", "3.3 CPU-seconds");
   expect(cards.get("Disk &amp; cleanup")).toContain("<dd>Passed</dd>");
   expect(cards.get("Disk &amp; cleanup")).toContain("<dd>sleep</dd>");
 });

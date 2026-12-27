@@ -10,6 +10,7 @@ import {
   JobHistoryTable,
 } from "./job-history.tsx";
 import { DetailList } from "./ui/index.ts";
+import { hides, shows } from "./tests/markup.ts";
 import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const fetchOriginal = globalThis.fetch;
@@ -104,35 +105,21 @@ test("history shows known job and build links, refuses foreign origins and disti
   const times = [...html.matchAll(/<td([^>]*)><time [^>]*>/g)];
   expect(times).toHaveLength(3);
   for (const [tag] of times) {
-    expect(tag).toContain("whitespace-nowrap");
-    expect(tag).toContain("w-52");
+    shows(tag, "whitespace-nowrap", "w-52");
   }
   // Multi-field row details open in the shared Sheet, never a disclosure inside the cell.
   expect(html.match(/data-slot="details-sheet-trigger"/g)).toHaveLength(3);
-  expect(html).not.toContain('data-slot="technical-details"');
-  expect(html).toContain('title="Exit status 0"');
-  expect(html).toContain("text-right tabular-nums");
-  expect(html).toContain("overflow-x-auto");
-  for (const value of [
-    "App CI",
-    "GitHub",
-    "pool-a",
-    "3 s",
-    "1 min 9 s",
-    "Passed",
-    "Some build or timing details weren’t recorded.",
-    "—",
-  ])
-    expect(html).toContain(value);
-  expect(html).toContain('href="' + job.webUrl + '"');
-  expect(html).toContain('href="#/jobs/build?source=github&amp;build=run-5"');
-  expect(html).not.toContain("github.com.example.com");
+  hides(html, 'data-slot="technical-details"', "github.com.example.com");
+  shows(html, 'title="Exit status 0"', "text-right tabular-nums");
+  shows(html, "overflow-x-auto", "App CI", "GitHub", "pool-a", "3 s");
+  shows(html, "1 min 9 s", "Passed");
+  shows(html, "Some build or timing details weren’t recorded.", "—");
+  shows(html, 'href="' + job.webUrl + '"');
+  shows(html, 'href="#/jobs/build?source=github&amp;build=run-5"');
   const withoutNumber = renderToStaticMarkup(
     <JobHistoryTable jobs={[{ ...job, buildNumber: null }]} />,
   );
-  expect(withoutNumber).toContain(
-    'href="#/jobs/build?source=github&amp;build=run-5"',
-  );
+  shows(withoutNumber, 'href="#/jobs/build?source=github&amp;build=run-5"');
 });
 
 test("history CSV resets the cursor, follows each scoped page, preserves filters and escapes provider data", async () => {
@@ -162,8 +149,7 @@ test("history CSV resets the cursor, follows each scoped page, preserves filters
   expect(csv).toContain(
     `job-1,github,"'@Test,""one""\nnext",App CI,,5,run-5,org/repo,' =1+1`,
   );
-  expect(csv).toContain("job-2,github,Test");
-  expect(csv).toContain("1970-01-01T00:01:12.000Z,,69000,passed,0,");
+  shows(csv, "job-2,github,Test", "1970-01-01T00:01:12.000Z,,69000,passed,0,");
   expect(csv?.endsWith("\r\n")).toBe(true);
 });
 
@@ -234,18 +220,10 @@ test("failed and canceled history rows explain how they ended in the row details
     expect(github).toContain(text);
   expect(github).not.toContain("Canceled by");
   const buildkite = details(canceled);
-  for (const text of [
-    "Exit status",
-    "-1",
-    "Signal",
-    "SIGTERM",
-    "Running step",
-    "Canceled by",
-    "GitHub user 200 in MagicKites",
-    "No log link was recorded",
-  ])
-    expect(buildkite).toContain(text);
-  expect(buildkite).not.toContain("javascript:");
+  shows(buildkite, "Exit status", "-1", "Signal", "SIGTERM", "Running step");
+  shows(buildkite, "Canceled by", "GitHub user 200 in MagicKites");
+  shows(buildkite, "No log link was recorded");
+  hides(buildkite, "javascript:");
   expect(details(job)).toContain("Not recorded for this job");
   expect(details(job)).not.toContain("Reason");
 });

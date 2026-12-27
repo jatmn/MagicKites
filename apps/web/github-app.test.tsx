@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { queries } from "./queries.ts";
+import { hides, shows } from "./tests/markup.ts";
 import { findReactElement } from "./tests/find-react-element.ts";
 import {
   installationAccessUrl,
@@ -40,11 +41,9 @@ test("GitHub App settings separate personal repositories from suspended organiza
   const html = renderToStaticMarkup(
     <Repositories data={data} busy={false} toggle={() => {}} />,
   );
-  expect(html).toContain("octo · Personal · 1 of 1 enabled");
-  expect(html).toContain(">Visibility<");
+  shows(html, "octo · Personal · 1 of 1 enabled", ">Visibility<");
   expect(html).toMatch(/>octo\/app<\/td><td[^>]*>Public</);
-  expect(html).toContain("Use pool policy");
-  expect(html).toContain("team · Organization · Suspended");
+  shows(html, "Use pool policy", "team · Organization · Suspended");
   expect(html).toMatch(/>team\/lib<\/td><td[^>]*>Private</);
   expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
   expect(
@@ -54,16 +53,14 @@ test("GitHub App settings separate personal repositories from suspended organiza
   // Each installation's repositories sit in the shared styled disclosure with
   // a direct link to that installation's repository access on GitHub.
   expect(html.match(/data-slot="disclosure"/g)).toHaveLength(2);
-  expect(html).not.toContain('data-slot="technical-details"');
+  hides(html, 'data-slot="technical-details"');
   expect(html).toContain(
     'href="https://github.com/settings/installations/1" target="_blank" rel="noopener noreferrer"',
   );
   expect(html).toContain(
     'href="https://github.com/organizations/team/settings/installations/2"',
   );
-  expect(html).toContain(
-    'aria-label="Manage repository access for octo on GitHub"',
-  );
+  shows(html, 'aria-label="Manage repository access for octo on GitHub"');
 });
 
 test("GitHub App Repositories sync reads the installation grants and keeps the toggles", () => {
@@ -111,8 +108,7 @@ test("GitHub App Repositories sync reads the installation grants and keeps the t
   (button.props.onClick as () => void)();
   expect(synced).toBe(1);
   const html = renderToStaticMarkup(section);
-  expect(html).toContain("<span>Sync repositories</span>");
-  expect(html).toContain('aria-label="Enable octo/app"');
+  shows(html, "<span>Sync repositories</span>", 'aria-label="Enable octo/app"');
   expect(
     renderToStaticMarkup(RepositoriesSection({ ...props, busy: true })),
   ).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?<span>Sync repositories</);
@@ -158,10 +154,8 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
       /<div class="flex items-center [^"]*"><label[^>]*>.*?<\/label><button[^>]*aria-label="[^"]+ help"/g,
     ),
   ).toHaveLength(5);
-  expect(form).toContain("self-hosted, light\nsmall");
-  expect(form).toContain('value="11"');
-  expect(form).toContain("Unavailable repository #9");
-  expect(form).toContain("Strict FIFO");
+  shows(form, "self-hosted, light\nsmall", 'value="11"');
+  shows(form, "Unavailable repository #9", "Strict FIFO");
   for (const policy of [
     "block-forks",
     "contributors-only",
@@ -170,10 +164,8 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   ]) {
     expect(form).toContain('value="' + policy + '"');
   }
-  expect(form).toContain("Best-effort pools hold jobs");
-  expect(form).toContain(
-    ">Queued pull_request jobs can block matching runners",
-  );
+  shows(form, "Best-effort pools hold jobs");
+  shows(form, ">Queued pull_request jobs can block matching runners");
   for (const [label] of form.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g))
     expect(label).not.toContain('data-slot="tooltip-trigger"');
   const descriptions = [...form.matchAll(/aria-describedby="([^"]+-help)"/g)];
@@ -208,10 +200,9 @@ test("new pool routing uses the current App revision and never saves an empty re
   queries.setQueryData(queryKey, { revision: 9, repositories: [] });
   try {
     const html = renderToStaticMarkup(<NewPoolRoute routingBackend="github" />);
-    expect(html).toContain('name="githubRevision" value="9"');
-    expect(html).toContain("self-hosted, linux, x64, magickites");
-    expect(html).not.toContain("<form");
-    expect(html).not.toContain(buildkitePriority);
+    shows(html, 'name="githubRevision" value="9"');
+    shows(html, "self-hosted, linux, x64, magickites");
+    hides(html, "<form", buildkitePriority);
     for (const routingBackend of ["shared", "buildkite"] as const)
       expect(
         renderToStaticMarkup(<NewPoolRoute routingBackend={routingBackend} />),

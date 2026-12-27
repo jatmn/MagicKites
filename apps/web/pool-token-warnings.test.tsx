@@ -5,6 +5,7 @@ import {
   PoolTokenWarnings,
   preflightWarningDetails,
 } from "./pool-token-warnings.tsx";
+import { shows } from "./tests/markup.ts";
 
 test("preflightWarningDetails prefers structured warningDetails and falls back to plain warnings", () => {
   expect(
@@ -101,14 +102,8 @@ test("PoolTokenWarnings renders structured warningDetails including scaling-poli
       ]}
     />,
   );
-  expect(html).toContain("Action required");
-  expect(html).toContain("Saved with 2 warnings");
-  expect(html).toContain("Token permissions");
-  expect(html).toContain("Scaling settings");
-  expect(html).toContain("Reworded permission notice.");
-  expect(html).toContain("Reworded scaling notice.");
-  expect(html).toContain("Turn on the Run jobs permission");
-  expect(html).toContain(
-    "Open the pool&#x27;s Settings and save scaling settings",
-  );
+  shows(html, "Action required", "Saved with 2 warnings", "Token permissions");
+  shows(html, "Scaling settings", "Reworded permission notice.");
+  shows(html, "Reworded scaling notice.", "Turn on the Run jobs permission");
+  shows(html, "Open the pool&#x27;s Settings and save scaling settings");
 });

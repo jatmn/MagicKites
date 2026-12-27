@@ -970,9 +970,8 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
 
   // 5. Only failed enforcement needs attention in the directory.
   const directory = renderToStaticMarkup(<PoolDirectory pools={pools} />);
-  expect(directory).not.toContain(">Enforced<");
-  expect(directory).toContain(">Limits not enforced<");
-  expect(directory).not.toContain(">Not checked<");
+  hides(directory, ">Enforced<", ">Not checked<");
+  shows(directory, ">Limits not enforced<");
   expect(directory.toLowerCase()).not.toContain("ceiling");
 
   // Per-runner enforcement is shown in the technical details.
@@ -1095,9 +1094,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   const rows = containerRows(pools, now);
   const runnerRow = rows.find((row) => row.container.name === "runner")!;
   expect(runnerRow.state).toBe("Failed");
-  expect(runnerRow.lifecycle?.detail).toContain(
-    "Service postgres: Restarting repeatedly",
-  );
+  shows(runnerRow.lifecycle?.detail, "Service postgres: Restarting repeatedly");
 
   const detailHtml = renderDiagnostics(runnerRow);
   shows(detailHtml, 'data-slot="card-title">Services</h2>', "postgres");

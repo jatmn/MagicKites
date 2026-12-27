@@ -17,6 +17,7 @@ import { runnerSizePresets } from "./runner-presets.ts";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { setRunnerSizeCatalog } from "./runner-size-catalog.ts";
 import { RunnerSizeEditor } from "./runner-sizes.tsx";
+import { hides, shows } from "./tests/markup.ts";
 
 afterEach(() => setRunnerSizeCatalog({ namedSizes: [], hiddenPresets: [] }));
 
@@ -115,11 +116,8 @@ test("Create pool and Runner setup offer named sizes and leave hidden presets ou
       prefix="limit"
     />,
   );
-  expect(setup).toContain(
-    'aria-label="Builder · 3 cores / 6 GB (added in Settings)"',
-  );
-  expect(setup).not.toContain('aria-label="Slim');
-  expect(setup).not.toContain('aria-label="XL');
+  shows(setup, 'aria-label="Builder · 3 cores / 6 GB (added in Settings)"');
+  hides(setup, 'aria-label="Slim', 'aria-label="XL');
   // The saved spec matches Builder, so its quick size shows as selected.
   const active = [
     ...setup.matchAll(/<button[^>]*button primary[^>]*aria-label="([^"]+)"/g),
@@ -180,11 +178,8 @@ test("Admin → Settings → Runner sizes lists built-in visibility and named si
     ["Large", "true"],
     ["XL", "false"],
   ]);
-  expect(html).toContain("Builder");
-  expect(html).toContain("3 cores / 6 GB");
-  expect(html).toContain('aria-label="Edit Builder"');
-  expect(html).toContain('aria-label="Remove Builder"');
-  expect(html).toContain("Add size");
+  shows(html, "Builder", "3 cores / 6 GB", 'aria-label="Edit Builder"');
+  shows(html, 'aria-label="Remove Builder"', "Add size");
 
   const viewer = renderToStaticMarkup(
     <SettingsContent

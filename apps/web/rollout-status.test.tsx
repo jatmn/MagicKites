@@ -19,6 +19,7 @@ import {
 } from "./rollout-status.tsx";
 import { resetActionNotifications } from "./settings.ts";
 import { clearToasts } from "./ui/toast.tsx";
+import { hides, shows } from "./tests/markup.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -154,10 +155,8 @@ test("the pool notice shows progress, the blocker in a tip and a retry only for 
     runnerIds: ["runner-01"],
   });
   const html = renderAlert(busy, ["view-policy", "replace-runner"]);
-  expect(html).toContain('data-slot="alert"');
-  expect(html).toContain("Updating · 1 of 2 runners");
-  expect(html).toContain("Waiting for a busy runner");
-  expect(html).toContain("runner-01 is running a job.");
+  shows(html, 'data-slot="alert"', "Updating · 1 of 2 runners");
+  shows(html, "Waiting for a busy runner", "runner-01 is running a job.");
   // No idle outdated runner: the retry stays visible but disabled with its reason as a tip.
   expect(html).toMatch(
     /data-hint="No outdated runner is idle\. The update continues when one is\."[\s\S]*<button[^>]*aria-label="Retry update for pool linux"[^>]*disabled=""/,
@@ -268,10 +267,8 @@ test("Force update confirmation names the runner and the job it ends", () => {
   // Only a job the engine cancels through Buildkite is called canceled.
   expect(confirm.description).toContain("Its running job job-0001 is canceled");
   const interrupted = forceConfirmation("linux", busy(false), "runner-01");
-  expect(interrupted.description).toContain(
-    "Its running job job-0001 is interrupted",
-  );
-  expect(interrupted.description).not.toContain("canceled");
+  shows(interrupted.description, "Its running job job-0001 is interrupted");
+  hides(interrupted.description, "canceled");
   expect(
     forceConfirmation(
       "linux",
@@ -392,8 +389,7 @@ test("the pool's runner pages read the rollout from the shared releases query", 
   };
   queries.setQueryData(["manager-releases", "pools"], view);
   const shown = notice("linux", "view-policy");
-  expect(shown).toContain("Waiting for paused runners");
-  expect(shown).toContain("Updating · 1 of 2 runners");
+  shows(shown, "Waiting for paused runners", "Updating · 1 of 2 runners");
   expect(notice("linux", "view-status")).toBe("");
   expect(notice("gpu", "view-policy")).toBe("");
 });

@@ -12,6 +12,7 @@ import {
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
+import { shows } from "./tests/markup.ts";
 
 const dialogRect: DialogRect = {
   left: 100,
@@ -163,11 +164,10 @@ test("DialogHeading renders Close or Cancel with dismiss marker, disabled state,
     </DialogHeading>
   );
   const closeHtml = renderToStaticMarkup(closeTree);
-  expect(closeHtml).toContain('<h2 id="settings-heading">Pool settings</h2>');
-  expect(closeHtml).toContain('data-slot="native-dialog-header"');
-  expect(closeHtml).toContain('data-dialog-dismiss=""');
-  expect(closeHtml).toContain('aria-label="Close"');
-  expect(closeHtml).toContain('title="Close"');
+  shows(closeHtml, '<h2 id="settings-heading">Pool settings</h2>');
+  shows(closeHtml, 'data-slot="native-dialog-header"');
+  shows(closeHtml, 'data-dialog-dismiss=""', 'aria-label="Close"');
+  shows(closeHtml, 'title="Close"');
 
   const button = find(
     closeTree,
@@ -392,10 +392,8 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
       ]}
     />,
   );
-  expect(unverified).toContain("Token not checked");
-  expect(unverified).toContain("Saved with 3 warnings");
-  expect(unverified).toContain("Token check");
-  expect(unverified).toContain("Paused at save");
+  shows(unverified, "Token not checked", "Saved with 3 warnings");
+  shows(unverified, "Token check", "Paused at save");
   expect(unverified).toContain(
     "Agent token is unverified. The first runner registration is the real check.",
   );
@@ -419,10 +417,9 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
       ]}
     />,
   );
-  expect(critical).toContain("Action required");
-  expect(critical).toContain('data-slot="status-badge" data-tone="critical"');
-  expect(critical).toContain("Token permissions");
-  expect(critical).toContain("Allowed IP addresses");
+  shows(critical, "Action required");
+  shows(critical, 'data-slot="status-badge" data-tone="critical"');
+  shows(critical, "Token permissions", "Allowed IP addresses");
   expect(critical).toContain(
     "Turn on the Run jobs permission on this Buildkite agent token, or replace it.",
   );
