@@ -14,6 +14,7 @@ import type { JobsResponse, JobsSession } from "./jobs-model.ts";
 import { JobsPanel } from "./jobs.tsx";
 import { queries } from "./queries.ts";
 import { Sheet } from "./ui/index.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const actions = (run: number, job: number) =>
   `https://github.com/example/app/actions/runs/${run}/job/${job}`;
@@ -307,13 +308,7 @@ test("History links a finished GitHub job's pull request, or its Actions job wit
     durationMs: 100,
     outcome: "passed" as const,
     exitStatus: null,
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   };
   const html = renderToStaticMarkup(

@@ -43,6 +43,7 @@ import {
   retryBuildLabel,
 } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 import {
   dashboardPod,
   dashboardPool,
@@ -179,13 +180,7 @@ const failedJob: JobsResponse["recentFailed"][number] = {
   retryEligible: true,
   retriedInJobId: null,
   retriedInJobUrl: null,
-  conclusion: null,
-  failedStep: null,
-  signal: null,
-  signalReason: null,
-  canceledBy: null,
-  memoryKills: null,
-  canceledInMagicKites: null,
+  ...noEndingDetails,
   endingRecorded: true,
 };
 const canceledJob: typeof failedJob = {

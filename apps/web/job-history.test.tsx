@@ -10,6 +10,7 @@ import {
   JobHistoryTable,
 } from "./job-history.tsx";
 import { DetailList } from "./ui/index.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const fetchOriginal = globalThis.fetch;
 afterEach(() => {
@@ -38,13 +39,7 @@ const job: FinishedJob = {
   durationMs: 69000,
   outcome: "passed",
   exitStatus: 0,
-  conclusion: null,
-  failedStep: null,
-  signal: null,
-  signalReason: null,
-  canceledBy: null,
-  memoryKills: null,
-  canceledInMagicKites: null,
+  ...noEndingDetails,
   endingRecorded: false,
 };
 

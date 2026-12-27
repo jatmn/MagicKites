@@ -45,6 +45,7 @@ import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { Budgets } from "./budgets.tsx";
 import { type UsageResponse } from "./usage.tsx";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 import {
   dashboardPool,
   fleetTotals,
@@ -282,13 +283,7 @@ const sampleJobs: JobsResponse = {
       retryEligible: true,
       retriedInJobId: null,
       retriedInJobUrl: null,
-      conclusion: null,
-      failedStep: null,
-      signal: null,
-      signalReason: null,
-      canceledBy: null,
-      memoryKills: null,
-      canceledInMagicKites: null,
+      ...noEndingDetails,
       endingRecorded: true,
     },
   ],

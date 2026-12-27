@@ -18,6 +18,7 @@ import {
 import type { ContainerRow } from "./fleet-model.ts";
 import type { JobsResponse } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -42,13 +43,7 @@ const job: BuildJob = {
   sizeLabel: "Small",
   outcome: "failed",
   exitStatus: 1,
-  conclusion: null,
-  failedStep: null,
-  signal: null,
-  signalReason: null,
-  canceledBy: null,
-  memoryKills: null,
-  canceledInMagicKites: null,
+  ...noEndingDetails,
   endingRecorded: true,
   queuedAt: 0,
   startedAt: 2000,
@@ -353,13 +348,7 @@ test("retries remain distinct and take precedence over stale live data while wai
     retryEligible: true,
     retriedInJobId: null,
     retriedInJobUrl: null,
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   };
   const withFailure = buildReport(build, [job], {
