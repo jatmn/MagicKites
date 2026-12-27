@@ -24,7 +24,7 @@ import { readActivity, readAlertFacts } from "../store/activity.ts";
 import { loadLoopState } from "../store/loop.ts";
 import { collectMetrics } from "./metrics.ts";
 import { collectCostSnapshots } from "./usage.ts";
-import { runPass, type LoopDependencies } from "./loop.ts";
+import { runPass, type LoopDependencies, type PoolPassResult } from "./loop.ts";
 import {
   defaultPodResourceCeiling,
   podPackingLimitsFromCeiling,
@@ -87,14 +87,20 @@ async function fixture(
     actorId: "1234",
     now,
   });
-  if (scaling) {
-    observe
+  /** Save a new scaling policy for pool-a, as the settings editor would. */
+  function savePolicy(policy: object, ceiling: number) {
+    const { revision } = observe
       .query(
-        `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
-      scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', 2, ?, ?, ?, 'github', '1234', 1)`,
+        "SELECT max(revision) AS revision FROM capacity_policy WHERE scope_kind = 'pool'",
       )
-      .run(options.ceiling ?? 3, options.ceiling ?? 3, JSON.stringify(scaling));
+      .get() as { revision: number };
+    observe.run(
+      `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+      scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', ?, ?, ?, ?, 'github', '1234', 1)`,
+      [revision + 1, ceiling, ceiling, JSON.stringify(policy)],
+    );
   }
+  if (scaling) savePolicy(scaling, options.ceiling ?? 3);
   if (options.schedule)
     observe
       .query("UPDATE pools SET schedule_json = ?")
@@ -221,6 +227,9 @@ async function fixture(
     /** The parsed target of one operation, the newest by default. */
     target: (index = -1) => JSON.parse(operations().at(index)!.target),
     finishAll,
+    savePolicy,
+    sql: (...statement: Parameters<typeof observe.run>) =>
+      observe.run(...statement),
     row: (sql: string, ...values: number[]) =>
       observe.query(sql).get(...values),
     rows: (sql: string) => observe.query(sql).all(),
@@ -307,7 +316,7 @@ test("a pool overlaps bounded status reads and persists other runners when one r
 test("a missing Bunny app is removed once across both collectors and frees a Fixed pool slot", async () => {
   const f = await fixture(fixed(1), { ceiling: 1 });
   const { runnerId } = f.addRunner();
-  expect(await f.pass()).toMatchObject({ outcome: "steady", target: 1 });
+  await expectPass(f, { outcome: "steady", target: 1 });
 
   const calls: string[] = [];
   const bunny = new BunnyClient({
@@ -355,7 +364,7 @@ test("a missing Bunny app is removed once across both collectors and frees a Fix
     outcome: "writes-disabled",
     target: 1,
   });
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 1 });
+  await expectPass(f, { outcome: "submitted", target: 1 });
   expect(f.operations()).toEqual([
     expect.objectContaining({ kind: "scale", target: '{"runners":1}' }),
   ]);
@@ -421,7 +430,7 @@ test("without a scaling policy a pass observes and records its heartbeat but sub
 test("turning a pool off holds its target at zero and turning it on reuses its saved policy", async () => {
   const policy = fixed(2, { shutdownQuietMinutes: 5 });
   const f = await fixture(policy);
-  expect(await f.pass()).toMatchObject({ target: 2, outcome: "submitted" });
+  await expectPass(f, { target: 2, outcome: "submitted" });
   const revision = f.store.listPools("*")[0]?.revision ?? 0;
   expect(
     await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now),
@@ -431,11 +440,11 @@ test("turning a pool off holds its target at zero and turning it on reuses its s
     reason: "superseded",
   });
   f.finishAll("deferred");
-  expect(await f.pass()).toMatchObject({ target: 0, outcome: "steady" });
+  await expectPass(f, { target: 0, outcome: "steady" });
   expect(
     await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now),
   ).toMatchObject({ outcome: "saved" });
-  expect(await f.pass()).toMatchObject({ target: 2, outcome: "submitted" });
+  await expectPass(f, { target: 2, outcome: "submitted" });
   expect(
     f.row(
       "SELECT operating_maximum, scaling_json FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2",
@@ -445,7 +454,7 @@ test("turning a pool off holds its target at zero and turning it on reuses its s
 
 test("an existing scaling policy still needs a pool ceiling", async () => {
   const f = await fixture(fixed(2));
-  f.observe.run(
+  f.sql(
     "UPDATE capacity_policy SET admin_ceiling = NULL WHERE scope_kind = 'pool' AND scope_id = 'pool-a'",
   );
   expect(await runPass(f.deps)).toEqual([
@@ -505,15 +514,11 @@ test("closing time asks for zero runners and a deferred attempt waits before ret
     schedule: onMondays(6 * 60, 9 * 60),
   });
   f.addRunner();
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    target: 0,
-    demand: { reason: "closed" },
-  });
+  await expectPass(f, { outcome: "submitted", target: 0, reason: "closed" });
   f.finishAll("deferred");
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "attempt-backoff" });
+  await expectPassAfter(f, 1, { outcome: "attempt-backoff" });
   f.advance(5 * minute);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   expect(f.operations().map(({ key }) => key.split(":").at(-1))).toEqual([
     "1",
     "2",
@@ -563,6 +568,27 @@ async function passEvery(f: Fixture, minutes: number) {
   }
   return last!;
 }
+type Expected = { [key in keyof PoolPassResult]?: unknown } & {
+  /** The reason of the pass's demand. */
+  reason?: string;
+};
+function expectResult(result: PoolPassResult, expected: Expected) {
+  const { reason, ...fields } = expected;
+  expect(result).toMatchObject({
+    poolId: "pool-a",
+    ...fields,
+    ...(reason && { demand: { reason } }),
+  });
+}
+/** Run one pass and check the given fields of pool-a's result. */
+const expectPass = async (f: Fixture, expected: Expected) =>
+  expectResult(await f.pass(), expected);
+/** Run a pass each minute for `minutes` minutes and check the last result. */
+const expectPassAfter = async (
+  f: Fixture,
+  minutes: number,
+  expected: Expected,
+) => expectResult(await passEvery(f, minutes), expected);
 
 test("a job finishing during the registration poll is recorded for its pool and runner", async () => {
   const f = await fixture(activity());
@@ -575,11 +601,7 @@ test("a job finishing during the registration poll is recorded for its pool and 
     return listAgents(queue);
   };
 
-  expect(await f.pass()).toMatchObject({
-    outcome: "steady",
-    target: 2,
-    demand: { reason: "cooldown" },
-  });
+  await expectPass(f, { outcome: "steady", target: 2, reason: "cooldown" });
   expect(
     f.row(
       "SELECT observed_at, json_extract(snapshot_json, '$.latestFinish') AS finish FROM pool_activity",
@@ -611,23 +633,16 @@ test("a cooldown waits for completion evidence through the deadline", async () =
   };
 
   // The job finished after the list result but before the status response.
-  expect(await f.pass()).toMatchObject({
-    outcome: "steady",
-    target: 2,
-    demand: { reason: "cooldown" },
-  });
+  await expectPass(f, { outcome: "steady", target: 2, reason: "cooldown" });
   expect(f.operations()).toEqual([]);
 
   f.deps.buildkite.getAgentStatus = getAgentStatus;
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "steady",
     target: 2,
     demand: { reason: "cooldown", nextAt: f.now + minute },
   });
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 1,
-  });
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 1 });
 });
 
 test("a scheduled stop waits for a registration sample through the quiet deadline", async () => {
@@ -643,11 +658,11 @@ test("a scheduled stop waits for a registration sample through the quiet deadlin
     return getAgentStatus(registration);
   };
 
-  expect(await f.pass()).toMatchObject({ outcome: "stop-pending", target: 1 });
+  await expectPass(f, { outcome: "stop-pending", target: 1 });
   expect(f.operations()).toEqual([]);
 
   f.deps.buildkite.getAgentStatus = getAgentStatus;
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  await expectPass(f, { outcome: "submitted", target: 0 });
 });
 
 test("an idle refresh needs a fresh registration sample through its deadline", async () => {
@@ -659,21 +674,18 @@ test("an idle refresh needs a fresh registration sample through its deadline", a
     return getAgentStatus(registration);
   };
 
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
   expect(f.operations()).toEqual([]);
 
   f.deps.buildkite.getAgentStatus = async (registration) => {
     f.advance(4 * minute);
     return getAgentStatus(registration);
   };
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
   expect(f.operations()).toEqual([]);
 
   f.deps.buildkite.getAgentStatus = getAgentStatus;
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    refreshRunnerId: "runner-1",
-  });
+  await expectPass(f, { outcome: "submitted", refreshRunnerId: "runner-1" });
 });
 
 const job = (n: number) =>
@@ -686,82 +698,62 @@ test("a scheduled close waits for the quiet time, and a late job restarts it", a
   });
   const { agentId } = f.addRunner();
   // Closed at 09:00; the first idle observation is now, so the quiet time ends at 12:00.
-  expect(await f.pass()).toMatchObject({
-    outcome: "stop-pending",
-    target: 1,
-    demand: { reason: "closed" },
-  });
-  expect(await passEvery(f, 60)).toMatchObject({ outcome: "stop-pending" });
+  await expectPass(f, { outcome: "stop-pending", target: 1, reason: "closed" });
+  await expectPassAfter(f, 60, { outcome: "stop-pending" });
   // A late job at 11:00 restarts the two-hour quiet time from when it finishes.
   f.status.set(agentId, { busy: job(1), paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "stop-pending" });
+  await expectPassAfter(f, 1, { outcome: "stop-pending" });
   f.status.set(agentId, { busy: null, paused: false });
   // The quiet time counts from the first idle observation after the job.
-  expect(await passEvery(f, 120)).toMatchObject({ outcome: "stop-pending" });
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 0,
-  });
+  await expectPassAfter(f, 120, { outcome: "stop-pending" });
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 0 });
 }, 30_000);
 
 test("a window opening starts an Activity pool at its warm minimum", async () => {
   const f = await fixture(activity({ idleMin: 2 }), {
     schedule: onMondays(9 * 60 + 59, 18 * 60, 2),
   });
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    target: 2,
-    demand: { reason: "warm" },
-  });
+  await expectPass(f, { outcome: "submitted", target: 2, reason: "warm" });
 });
 
 test("with writes off or pilot checks missing the loop observes without submitting", async () => {
   const f = await fixture(fixed(2));
   f.addRunner();
   f.deps.writesEnabled = false;
-  expect(await f.pass()).toMatchObject({
-    outcome: "writes-disabled",
-    target: 2,
-  });
+  await expectPass(f, { outcome: "writes-disabled", target: 2 });
   f.deps.writesEnabled = true;
-  f.observe
-    .query(
-      "UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'",
-    )
-    .run(JSON.stringify(fixed(0 + 1)));
+  f.sql(
+    "UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'",
+    [JSON.stringify(fixed(1))],
+  );
   f.addRunner();
   f.deps.verified = new Set();
-  expect(await f.pass()).toMatchObject({
-    outcome: "retirement-not-verified",
-    target: 1,
-  });
+  await expectPass(f, { outcome: "retirement-not-verified", target: 1 });
   expect(f.operations()).toEqual([]);
 });
 
 test("deferrals in a row back off exponentially whatever their intent", async () => {
   const f = await fixture(fixed(2));
   for (const wait of [5, 10, 20]) {
-    expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+    await expectPass(f, { outcome: "submitted" });
     f.finishAll("deferred");
     f.advance((wait - 1) * minute);
-    expect(await f.pass()).toMatchObject({ outcome: "attempt-backoff" });
+    await expectPass(f, { outcome: "attempt-backoff" });
     f.advance(minute);
   }
 });
 
 test("targets are clamped by the operating maximum and the fleet ceiling left for the pool", async () => {
   const f = await fixture(fixed(3), { ceiling: 3 });
-  f.observe
-    .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
+  f.sql(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
     actor_type, actor_id, changed_at) SELECT 'pool', 'pool-a', 3, 3, 2, scaling_json, 'github', '1', 1
     FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2`);
-  expect(await f.pass()).toMatchObject({ target: 2 });
+  await expectPass(f, { target: 2 });
   f.finishAll("deferred");
-  f.observe
-    .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
+  f.sql(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
     actor_type, actor_id, changed_at) VALUES ('fleet', '*', 2, 20, 1, 'github', '1', 1)`);
   f.advance(10 * minute);
-  expect(await f.pass()).toMatchObject({ target: 1 });
+  await expectPass(f, { target: 1 });
 });
 
 test("refresh needs complete evidence, an unpaused idle runner, its own timer and a new idle spell", async () => {
@@ -770,12 +762,9 @@ test("refresh needs complete evidence, an unpaused idle runner, its own timer an
   const paused = f.addRunner(f.now - 90 * minute);
   f.status.set(paused.agentId, { busy: null, paused: true });
   // The paused runner is never chosen; the other one is due.
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    refreshRunnerId: due.runnerId,
-  });
+  await expectPass(f, { outcome: "submitted", refreshRunnerId: due.runnerId });
   f.finishAll();
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady" });
+  await expectPassAfter(f, 1, { outcome: "steady" });
   // A new job and a later finish start a new idle spell, which may be refreshed again after its timer.
   f.status.set(due.agentId, { busy: job(4), paused: false });
   f.advance(minute);
@@ -783,18 +772,15 @@ test("refresh needs complete evidence, an unpaused idle runner, its own timer an
   f.status.set(due.agentId, { busy: null, paused: false });
   f.registrations[0]!.lastJobFinishedAt = iso(f.now);
   f.advance(30 * minute);
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
   f.advance(31 * minute);
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    refreshRunnerId: due.runnerId,
-  });
+  await expectPass(f, { outcome: "submitted", refreshRunnerId: due.runnerId });
   // Incomplete evidence holds refresh off.
   f.finishAll();
   f.registrations.pop();
   f.registrations[0]!.lastJobFinishedAt = iso(f.now - 2 * 60 * minute);
   f.advance(10 * minute);
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
 });
 
 test("a hidden job keeps a pool active", async () => {
@@ -809,11 +795,7 @@ test("a hidden job keeps a pool active", async () => {
     pausedNote: null,
     pausedTimeoutInMinutes: null,
   });
-  expect(await f.pass()).toMatchObject({
-    outcome: "submitted",
-    target: 2,
-    demand: { reason: "busy" },
-  });
+  await expectPass(f, { outcome: "submitted", target: 2, reason: "busy" });
   void agentId;
 });
 
@@ -836,10 +818,10 @@ test("a refresh's create-first overlap doesn't supersede it, and a full pool def
     ceiling: 2,
   });
   f.addRunner(f.now - 61 * minute);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   // The successor exists while the original is still there.
   f.addRunner();
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
   expect(f.row("SELECT reason FROM operations")).toEqual({
     reason: "idle-refresh",
   });
@@ -848,38 +830,22 @@ test("a refresh's create-first overlap doesn't supersede it, and a full pool def
     ceiling: 1,
   });
   full.addRunner(full.now - 61 * minute);
-  expect(await full.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(full, { outcome: "steady" });
   expect(full.operations()).toEqual([]);
 });
-
-/** Save a new scaling policy for pool-a, as the settings editor would. */
-function savePolicy(f: Fixture, scaling: object, ceiling = 2) {
-  const { revision } = f.row(
-    "SELECT max(revision) AS revision FROM capacity_policy WHERE scope_kind = 'pool'",
-  ) as { revision: number };
-  f.observe
-    .query(
-      `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
-    scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', ?, ?, ?, ?, 'github', '1234', 1)`,
-    )
-    .run(revision + 1, ceiling, ceiling, JSON.stringify(scaling));
-}
 
 test("a refresh is superseded when demand moves off the size it keeps, before or after its successor exists", async () => {
   const before = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), {
     ceiling: 2,
   });
   before.addRunner(before.now - 61 * minute);
-  expect(await before.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(before, { outcome: "submitted" });
   expect(before.target(0)).toMatchObject({
     steady: 1,
   });
   // Stopped by hand before the successor is created.
-  before.observe.run("UPDATE pools SET override_kind = 'stop'");
-  expect(await passEvery(before, 1)).toMatchObject({
-    outcome: "superseded",
-    target: 0,
-  });
+  before.sql("UPDATE pools SET override_kind = 'stop'");
+  await expectPassAfter(before, 1, { outcome: "superseded", target: 0 });
 
   const after = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), {
     ceiling: 3,
@@ -887,15 +853,10 @@ test("a refresh is superseded when demand moves off the size it keeps, before or
   after.addRunner(after.now - 61 * minute);
   await runPass(after.deps);
   after.addRunner();
-  expect(await passEvery(after, 1)).toMatchObject({
-    outcome: "operation-active",
-  });
+  await expectPassAfter(after, 1, { outcome: "operation-active" });
   // Raised to two once the successor exists: the refresh would retire a runner the pool now wants.
-  savePolicy(after, fixed(2, { runnerRefreshMinutes: 60 }), 3);
-  expect(await passEvery(after, 1)).toMatchObject({
-    outcome: "superseded",
-    target: 2,
-  });
+  after.savePolicy(fixed(2, { runnerRefreshMinutes: 60 }), 3);
+  await expectPassAfter(after, 1, { outcome: "superseded", target: 2 });
 });
 
 test("superseded operations don't take places in the deferral streak", async () => {
@@ -920,16 +881,15 @@ test("superseded operations don't take places in the deferral streak", async () 
       deadline: f.now + 3_600_000,
     });
     if (result.status !== "accepted") throw new Error(result.status);
-    f.observe
-      .query(
-        "UPDATE operations SET phase = 'deferred', finished_at = ?, reason = ? WHERE id = ?",
-      )
-      .run(f.now, n % 2 ? "superseded" : "policy", result.operationId);
+    f.sql(
+      "UPDATE operations SET phase = 'deferred', finished_at = ?, reason = ? WHERE id = ?",
+      [f.now, n % 2 ? "superseded" : "policy", result.operationId],
+    );
   }
   // Five deferrals in a row wait the full hour.
   f.advance(59 * minute);
-  expect(await f.pass()).toMatchObject({ outcome: "attempt-backoff" });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "attempt-backoff" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
 });
 
 test("an Activity pool's refresh survives its own overlap while the successor has no registration yet", async () => {
@@ -948,7 +908,7 @@ test("an Activity pool's refresh survives its own overlap while the successor ha
   });
   // The successor exists but hasn't registered, so the evidence is incomplete and demand holds the count.
   f.insertRunner("runner-new", 9, "ci-9", "app-new", { state: "starting" });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
 });
 
 test("a scaling policy saved while a pass waits on Buildkite makes that pass's operation stale", async () => {
@@ -972,7 +932,7 @@ test("a scaling policy saved while a pass waits on Buildkite makes that pass's o
   expect(result!.outcome).not.toBe("submitted");
   expect(f.operations()).toEqual([]);
   // The next pass reads Fixed 2 and keeps both runners.
-  expect(await f.pass()).toMatchObject({ outcome: "steady", target: 2 });
+  await expectPass(f, { outcome: "steady", target: 2 });
 });
 
 test("a fleet ceiling saved while a pass waits on Buildkite makes that pass's operation stale", async () => {
@@ -1001,11 +961,11 @@ test("a fleet ceiling saved while a pass waits on Buildkite makes that pass's op
   };
   expect((await f.pass()).outcome).not.toBe("submitted");
   expect(f.operations()).toEqual([]);
-  expect(await f.pass()).toMatchObject({ outcome: "steady", target: 2 });
+  await expectPass(f, { outcome: "steady", target: 2 });
 });
 
 const rolledUp = (f: Fixture, through = f.now) =>
-  f.observe.run(
+  f.sql(
     "INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ?)",
     [through],
   );
@@ -1016,8 +976,7 @@ function seedUsage(
   { region = "DE", outboundBytes = 0, through = f.now } = {},
 ) {
   const start = f.now - 60 * minute;
-  f.observe
-    .run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+  f.sql(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
     VALUES ('pod-u', 'runner-1', 'app-1', '${region}', ${start}, ${f.now - minute})`);
   for (let at = start; at < f.now; at += 5 * minute) {
     for (const [metric, value] of [
@@ -1025,14 +984,13 @@ function seedUsage(
       ["ramBytes", 0],
       ["outboundBytes", outboundBytes],
     ] as const) {
-      f.observe
-        .run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+      f.sql(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
           expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pod', 'pod-u', '${metric}', ${at}, ${value}, ${value}, NULL, 5, 5, ${f.now})`);
     }
   }
   rolledUp(f, through);
   // Every runner's app has been collected, as the metrics job would have done.
-  f.observe.run(
+  f.sql(
     `INSERT INTO metric_watermarks (name, position) SELECT 'collected:' || app_id, ${through} FROM runners WHERE app_id IS NOT NULL`,
   );
 }
@@ -1040,8 +998,7 @@ function seedUsage(
 /** That hour priced at $1 per core-hour, so the month's spend is exactly $1, measured through now. */
 function seedSpend(f: Fixture, through = f.now) {
   seedUsage(f, { through });
-  f.observe
-    .run(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+  f.sql(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
     VALUES (0, 1000000, 0, 0, '1', 0)`);
 }
 
@@ -1074,28 +1031,34 @@ async function budget(
   if (saved === null) throw new Error("budget conflict");
 }
 
+/** Call `step` before each batch the loop sends to the store. `has` finds text in the batch's SQL. */
+function beforeBatch(
+  f: Fixture,
+  step: (has: (text: string) => boolean) => unknown,
+) {
+  const { store } = f.deps;
+  f.deps.store = {
+    runBatch: async (statements) => {
+      await step((text) => statements.some(({ sql }) => sql.includes(text)));
+      return store.runBatch(statements);
+    },
+    submitOperation: (command) => store.submitOperation(command),
+  };
+}
+
 const fleetScope = { kind: "fleet", id: "*" } as const;
 
 test("a budget measurement error blocks growth with a visible scoped reason and logs a failed heartbeat", async () => {
   const f = await fixture(fixed(2));
   f.addRunner();
   await budget(f, fleetScope, "block", 10_000_000);
-  const runBatch = f.store.runBatch.bind(f.store);
-  f.store.runBatch = async (statements) => {
-    if (
-      statements.some(
-        ({ sql }) =>
-          sql.includes("metric_watermarks") ||
-          sql.includes("SET last_heartbeat_at"),
-      )
-    ) {
+  beforeBatch(f, (has) => {
+    if (has("metric_watermarks") || has("SET last_heartbeat_at"))
       throw new Error("private diagnostic");
-    }
-    return runBatch(statements);
-  };
+  });
   const logs: unknown[] = [];
   f.deps.log = (event, detail) => logs.push([event, detail]);
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "steady",
     target: 1,
     budget: "budget-usage-unavailable",
@@ -1119,7 +1082,7 @@ test("a budget measurement error blocks growth with a visible scoped reason and 
 test("a warn budget past its limit warns but never stops growth", async () => {
   const f = await spent(fixed(2));
   await budget(f, fleetScope, "warn", 500_000);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 2 });
+  await expectPass(f, { outcome: "submitted", target: 2 });
   expect(
     f.row(
       "SELECT hold_json AS hold, json_extract(usage_json, '$.spendMicrodollars') AS spend FROM budget_state WHERE scope_kind = 'fleet'",
@@ -1130,11 +1093,7 @@ test("a warn budget past its limit warns but never stops growth", async () => {
 test("an exhausted block budget latches a hold that stops growth, keeps running runners and outlasts a raised limit", async () => {
   const f = await spent(fixed(2));
   await budget(f, fleetScope, "block", 500_000);
-  expect(await f.pass()).toMatchObject({
-    outcome: "steady",
-    target: 1,
-    budget: "budget-hold",
-  });
+  await expectPass(f, { outcome: "steady", target: 1, budget: "budget-hold" });
   expect(f.operations()).toEqual([]);
   const latched = f.rows(
     "SELECT kind, actor_id AS actor FROM budget_events WHERE kind = 'hold-latched'",
@@ -1142,7 +1101,7 @@ test("an exhausted block budget latches a hold that stops growth, keeps running 
   expect(latched).toEqual([{ kind: "hold-latched", actor: "control-loop" }]);
   // Raising the limit doesn't release a latched hold; only an Admin does.
   await budget(f, fleetScope, "block", 10_000_000, 1);
-  expect(await passEvery(f, 1)).toMatchObject({ budget: "budget-hold" });
+  await expectPassAfter(f, 1, { budget: "budget-hold" });
   expect(
     f.row(
       "SELECT count(*) AS n FROM budget_events WHERE kind = 'hold-latched'",
@@ -1154,28 +1113,28 @@ test("an ordinary drain to zero is superseded when a shutdown hold latches, so t
   const f = await spent(fixed(1));
   await budget(f, { kind: "pool", id: "pool-a" }, "shutdown", 500_000);
   // A control-loop drain to zero already running, without the shutdown's busy-runner barrier.
-  f.observe.run(
+  f.sql(
     `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
       initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
     VALUES ('op-stop', 'pool-a', 'k-stop', 'h', 0, 'scale', 1, '{"runners":0}', 'system', 'control-loop', 'policy', 2, 'drain', ?, ?)`,
     [f.now, f.now + 3_600_000],
   );
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "superseded",
     target: 0,
-    demand: { reason: "shutdown-hold" },
+    reason: "shutdown-hold",
   });
 });
 
 test("a shutdown budget drains its pool to zero with one operation across passes", async () => {
   const f = await spent(fixed(1));
   await budget(f, { kind: "pool", id: "pool-a" }, "shutdown", 500_000);
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "submitted",
     target: 0,
-    demand: { reason: "shutdown-hold" },
+    reason: "shutdown-hold",
   });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
   expect(f.operations()).toHaveLength(1);
 });
 
@@ -1185,7 +1144,7 @@ test("an enforcing budget stops growth on unverified or stale usage but still al
     pilotGates.filter((gate) => gate !== "usage-estimate"),
   );
   await budget(unverified, fleetScope, "block", 10_000_000);
-  expect(await unverified.pass()).toMatchObject({
+  await expectPass(unverified, {
     outcome: "steady",
     target: 1,
     budget: "budget-usage-unavailable",
@@ -1197,7 +1156,7 @@ test("an enforcing budget stops growth on unverified or stale usage but still al
   seedSpend(stale, stale.now - 60 * minute);
   await budget(stale, fleetScope, "block", 10_000_000);
   // Too old to admit growth, but the reduction to one runner goes ahead.
-  expect(await stale.pass()).toMatchObject({
+  await expectPass(stale, {
     outcome: "submitted",
     target: 1,
     budget: "budget-usage-unavailable",
@@ -1207,18 +1166,11 @@ test("an enforcing budget stops growth on unverified or stale usage but still al
 test("a pass that can't read budgets changes nothing, so a shutdown drain isn't superseded", async () => {
   const f = await spent(fixed(1));
   await budget(f, fleetScope, "shutdown", 500_000);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 0 });
-  const runBatch = f.store.runBatch.bind(f.store);
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: (statements: Parameters<typeof runBatch>[0]) =>
-      statements.some(({ sql }) => sql.includes("FROM budget_policy"))
-        ? Promise.reject(new Error("unavailable"))
-        : runBatch(statements),
-    submitOperation: f.store.submitOperation.bind(f.store),
+  await expectPass(f, { outcome: "submitted", target: 0 });
+  beforeBatch(f, (has) => {
+    if (has("FROM budget_policy")) throw new Error("unavailable");
   });
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "budget-unavailable",
-  });
+  await expectPassAfter(f, 1, { outcome: "budget-unavailable" });
   expect(f.row("SELECT reason FROM operations")).toEqual({ reason: "policy" });
 });
 
@@ -1226,20 +1178,11 @@ test("a shutdown whose hold can't be saved is not acted on this pass", async () 
   const f = await spent(fixed(1));
   await budget(f, fleetScope, "shutdown", 500_000);
   // An Admin edits the budget while the pass measures usage, so its hold write is refused.
-  const runBatch = f.store.runBatch.bind(f.store);
   let edited = false;
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-      if (
-        !edited &&
-        statements.some(({ sql }) => sql.includes("FROM metric_buckets"))
-      ) {
-        edited = true;
-        await budget(f, fleetScope, "shutdown", 500_000, 1);
-      }
-      return runBatch(statements);
-    },
-    submitOperation: f.store.submitOperation.bind(f.store),
+  beforeBatch(f, async (has) => {
+    if (edited || !has("FROM metric_buckets")) return;
+    edited = true;
+    await budget(f, fleetScope, "shutdown", 500_000, 1);
   });
   expect((await f.pass()).outcome).not.toBe("submitted");
   expect(f.operations()).toEqual([]);
@@ -1254,13 +1197,13 @@ test("an empty, measured fleet admits its first runner, and an app never collect
   const empty = await fixture(fixed(1));
   rolledUp(empty);
   await budget(empty, fleetScope, "block", 10_000_000);
-  expect(await empty.pass()).toMatchObject({ outcome: "submitted", target: 1 });
+  await expectPass(empty, { outcome: "submitted", target: 1 });
 
   const unmeasured = await fixture(fixed(2));
   unmeasured.addRunner();
   rolledUp(unmeasured);
   await budget(unmeasured, fleetScope, "block", 10_000_000);
-  expect(await unmeasured.pass()).toMatchObject({
+  await expectPass(unmeasured, {
     outcome: "steady",
     budget: "budget-usage-unavailable",
   });
@@ -1269,22 +1212,17 @@ test("an empty, measured fleet admits its first runner, and an app never collect
 test("a shutdown retries without backoff, and a policy-less pool's drain winds down once its hold is gone", async () => {
   const f = await spent(null);
   await budget(f, fleetScope, "shutdown", 500_000);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  await expectPass(f, { outcome: "submitted", target: 0 });
   expect(f.row("SELECT deadline - ? AS window FROM operations", f.now)).toEqual(
     { window: 6 * 60 * minute },
   );
   // The drain ran out of time on a long job: the next pass tries again at once.
   f.finishAll("deferred");
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 0,
-  });
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 0 });
   // An Admin releases the hold: the drain is superseded, not left to finish.
-  f.observe.run(
-    "UPDATE budget_state SET hold_json = NULL, version = version + 1",
-  );
-  f.observe.run("UPDATE budget_policy SET mode = 'warn'");
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded" });
+  f.sql("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+  f.sql("UPDATE budget_policy SET mode = 'warn'");
+  await expectPassAfter(f, 1, { outcome: "superseded" });
   expect(
     f.row("SELECT reason FROM operations ORDER BY rowid DESC LIMIT 1"),
   ).toEqual({ reason: "superseded" });
@@ -1293,10 +1231,10 @@ test("a shutdown retries without backoff, and a policy-less pool's drain winds d
 test("a runner created moments ago isn't counted as never measured", async () => {
   const f = await fixture(fixed(2));
   f.addRunner();
-  f.observe.run("UPDATE runners SET created_at = ?", [f.now - 60_000]);
+  f.sql("UPDATE runners SET created_at = ?", [f.now - 60_000]);
   rolledUp(f);
   await budget(f, fleetScope, "block", 10_000_000);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 2 });
+  await expectPass(f, { outcome: "submitted", target: 2 });
 });
 
 const nextDigest = `sha256:${"c".repeat(64)}`;
@@ -1325,14 +1263,11 @@ test("a new release replaces one idle runner at a time, creating its successor f
   const f = await fixture(fixed(2));
   const first = f.addRunner();
   f.addRunner();
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
   await release(f);
   // The busy runner keeps its job; the idle one is replaced.
   f.status.set(first.agentId, { busy: job(1), paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 2,
-  });
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 2 });
   expect(f.operations()).toEqual([
     expect.objectContaining({
       kind: "replace-runner",
@@ -1348,11 +1283,11 @@ test("a new release replaces one idle runner at a time, creating its successor f
   ]);
   expect(f.row("SELECT reason FROM operations")).toEqual({ reason: "upgrade" });
   // One replacement holds the pool at a time.
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
   // Once both are on the new release, nothing more is replaced.
   f.finishAll();
-  f.observe.run("UPDATE runners SET release_digest = ?", [nextDigest]);
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady" });
+  f.sql("UPDATE runners SET release_digest = ?", [nextDigest]);
+  await expectPassAfter(f, 1, { outcome: "steady" });
   expect(f.operations()).toHaveLength(1);
 });
 
@@ -1362,7 +1297,7 @@ test("an approved reduced-capacity upgrade tells the engine it may retire first 
   f.addRunner();
   f.addRunner();
   await release(f, true);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   expect(f.target(0)).toMatchObject({
     retireFirst: true,
   });
@@ -1386,7 +1321,7 @@ test("a release change supersedes an upgrade in a pool with a policy, and lets o
     f.addRunner();
     f.addRunner();
     await release(f);
-    expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+    await expectPass(f, { outcome: "submitted" });
     // The Admin rolls back while the replacement is in flight.
     await release(f, false, { version: "0.2.0", digest });
     f.advance(minute);
@@ -1417,9 +1352,9 @@ test("retire-first needs another runner that takes jobs: a paused one doesn't co
   const other = f.addRunner();
   await release(f, true);
   f.status.set(other.agentId, { busy: null, paused: true });
-  expect(await f.pass()).toMatchObject({ outcome: "upgrade-waiting-for-room" });
+  await expectPass(f, { outcome: "upgrade-waiting-for-room" });
   f.status.set(other.agentId, { busy: null, paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
 });
 
 test("a budget that stops growth stops an upgrade, even one that may retire first", async () => {
@@ -1428,7 +1363,7 @@ test("a budget that stops growth stops an upgrade, even one that may retire firs
   seedSpend(f);
   await budget(f, fleetScope, "block", 500_000);
   await release(f, true);
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "upgrade-waiting-for-budget",
     budget: "budget-hold",
   });
@@ -1456,7 +1391,7 @@ test("a pool without a scaling policy upgrades too, but only idle runners and on
   expect(await runPass({ ...f.deps, verified: new Set() })).toEqual([
     { poolId: "pool-a", outcome: "no-policy", policyIssues },
   ]);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   expect(f.target(0)).toEqual({
     runnerId: "runner-1",
     steady: 1,
@@ -1486,6 +1421,17 @@ async function saveSetup(
   ).toBe("saved");
 }
 
+/** Move pool-a to a new queue and return it. Its runners are replaced to follow. */
+async function moveQueue(f: Fixture) {
+  const queue = {
+    clusterId: "cluster",
+    queueId: crypto.randomUUID(),
+    queueKey: "next",
+  };
+  await saveSetup(f, { queue, token: new Uint8Array([2]), rollQueue: true });
+  return queue;
+}
+
 const rollouts = (f: Fixture) =>
   f.operations().filter(({ kind }) => kind !== "pool-configuration");
 
@@ -1493,15 +1439,15 @@ test("a full pool keeps an eligible runner through region edits, but replaces it
   const f = await fixture(fixed(1), { ceiling: 1 });
   f.addRunner();
   await saveSetup(f, { region: "DE", volumes: [] });
-  expect(await f.pass()).toMatchObject({ outcome: "steady" });
+  await expectPass(f, { outcome: "steady" });
   expect(rollouts(f)).toEqual([]);
   await saveSetup(f, { additionalRegions: ["UK"] });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady" });
+  await expectPassAfter(f, 1, { outcome: "steady" });
   await saveSetup(f, { region: "UK", additionalRegions: ["de"], volumes: [] });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady" });
+  await expectPassAfter(f, 1, { outcome: "steady" });
   expect(rollouts(f)).toEqual([]);
   await saveSetup(f, { additionalRegions: [] });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f)[0]).toMatchObject({
     kind: "replace-runner",
     runner: "runner-1",
@@ -1513,9 +1459,9 @@ async function rollsOverWhenIdle(scaling: object | null) {
   const only = f.addRunner();
   await saveSetup(f, { name: { pattern: "ci-new-%02d", prefix: "ci-new-" } });
   f.status.set(only.agentId, { busy: job(3), paused: false });
-  expect(await f.pass()).toMatchObject({ outcome: "upgrade-waiting-for-idle" });
+  await expectPass(f, { outcome: "upgrade-waiting-for-idle" });
   f.status.set(only.agentId, { busy: null, paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f)).toEqual([
     expect.objectContaining({
       target: JSON.stringify({
@@ -1537,19 +1483,17 @@ test("a runner setup rollout that needs attention waits for the next save instea
   const f = await fixture(fixed(1), { ceiling: 1 });
   f.addRunner();
   await saveSetup(f, { region: "UK" });
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   f.finishAll("needs_attention");
   const stuck = async () => {
-    expect(await passEvery(f, 1)).toMatchObject({
-      outcome: "config-rollout-needs-attention",
-    });
+    await expectPassAfter(f, 1, { outcome: "config-rollout-needs-attention" });
   };
   await stuck();
   await stuck();
   await stuck();
   expect(rollouts(f)).toHaveLength(1);
   await saveSetup(f, { region: "FR" });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f)).toEqual([
     expect.objectContaining({ intent: "config-rollout:runner-1:1" }),
     expect.objectContaining({ intent: "config-rollout:runner-1:2" }),
@@ -1561,14 +1505,14 @@ test("saving again during a rollout supersedes it, and the next pass rolls out t
   f.addRunner();
   f.addRunner();
   await saveSetup(f, { region: "UK" });
-  expect(await f.pass()).toMatchObject({ outcome: "submitted" });
+  await expectPass(f, { outcome: "submitted" });
   await saveSetup(f, { region: "FR" });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded" });
+  await expectPassAfter(f, 1, { outcome: "superseded" });
   expect(
     f.row("SELECT deadline FROM operations WHERE kind = 'replace-runner'"),
   ).toEqual({ deadline: f.now });
   f.finishAll("deferred");
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f)[1]).toMatchObject({
     intent: "config-rollout:runner-1:2",
     target: JSON.stringify({
@@ -1599,14 +1543,14 @@ test("queue demand wakes from zero, counts only required slots and respects the 
     expect([clusterId, id, queueKey]).toEqual(["cluster", queueId, "ci-linux"]);
     return { at: f.now, jobs };
   };
-  expect(await f.pass()).toMatchObject({ outcome: "steady", target: 0 });
+  await expectPass(f, { outcome: "steady", target: 0 });
   jobs = 1;
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 1 });
+  await expectPass(f, { outcome: "submitted", target: 1 });
   expect(f.operations()[0]?.target).toBe('{"runners":1}');
   f.finishAll();
   f.addRunner();
   jobs = 8;
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "submitted",
     target: 2,
     demand: { count: 3 },
@@ -1630,12 +1574,11 @@ test("an unavailable queue does not hide a simultaneous agent read failure", asy
 
 test("preexisting pools sharing a queue hold demand until only one remains", async () => {
   const f = await fixture(queuePolicy);
-  f.observe
-    .run(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+  f.sql(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
     name_pattern, encrypted_agent_token, desired_version)
     SELECT 'pool-b', org_slug, upper(cluster_id), upper(queue_id), queue_key, region, registry_id,
       'other-%02d', encrypted_agent_token, desired_version FROM pools WHERE pool_id = 'pool-a'`);
-  f.observe.run(
+  f.sql(
     `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
     scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-b', 1, 3, 3, ?, 'github', '1234', 1)`,
     [JSON.stringify(queuePolicy)],
@@ -1648,11 +1591,8 @@ test("preexisting pools sharing a queue hold demand until only one remains", asy
       ({ observation }) => observation,
     ),
   ).toEqual(["shared-queue", "shared-queue"]);
-  f.observe.run("UPDATE pools SET archived_at = 1 WHERE pool_id = 'pool-b'");
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 1,
-  });
+  f.sql("UPDATE pools SET archived_at = 1 WHERE pool_id = 'pool-b'");
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 1 });
 });
 
 test("queue scale-in needs continuous fresh empty buckets and confirmed agent idleness", async () => {
@@ -1680,7 +1620,7 @@ test("queue scale-in needs continuous fresh empty buckets and confirmed agent id
   expect((await f.pass()).target).toBe(1);
   f.advance(2 * minute);
   at = f.now;
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  await expectPass(f, { outcome: "submitted", target: 0 });
   expect(f.operations().map(({ target }) => target)).toEqual(['{"runners":0}']);
 });
 
@@ -1691,11 +1631,7 @@ test("a schedule close during a queue read prevents a late start", async () => {
     f.advance(2_000);
     return { at: f.now, jobs: 1 };
   };
-  expect(await f.pass()).toMatchObject({
-    outcome: "steady",
-    target: 0,
-    demand: { reason: "closed" },
-  });
+  await expectPass(f, { outcome: "steady", target: 0, reason: "closed" });
   expect(f.operations()).toEqual([]);
 });
 
@@ -1717,18 +1653,15 @@ test("partial Queue retirement tracks one continuously idle registration beside 
   expect((await f.pass()).target).toBe(2);
   expect(f.operations()).toEqual([]);
   f.advance(1);
-  expect(await f.pass()).toMatchObject({ target: 1, outcome: "submitted" });
+  await expectPass(f, { target: 1, outcome: "submitted" });
   expect(f.target(0).spare).toMatchObject(idle);
-  f.observe
-    .query("UPDATE runners SET state = 'draining' WHERE runner_id = ?")
-    .run(idle.runnerId);
+  f.sql("UPDATE runners SET state = 'draining' WHERE runner_id = ?", [
+    idle.runnerId,
+  ]);
   f.status.set(idle.agentId, { busy: null, paused: true });
-  expect(await passEvery(f, 1)).toMatchObject({
-    target: 1,
-    outcome: "operation-active",
-  });
+  await expectPassAfter(f, 1, { target: 1, outcome: "operation-active" });
   f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 2 });
-  expect(await f.pass()).toMatchObject({ target: 2, outcome: "superseded" });
+  await expectPass(f, { target: 2, outcome: "superseded" });
 });
 
 test("a new job with the same finish time resets spare evidence and explicit targets win", async () => {
@@ -1747,11 +1680,8 @@ test("a new job with the same finish time resets spare evidence and explicit tar
   expect((await f.pass()).target).toBe(2);
   f.advance(minute);
   expect((await f.pass()).target).toBe(2);
-  f.observe.run("UPDATE pools SET override_kind = 'open', override_count = 2");
-  expect(await passEvery(f, 1)).toMatchObject({
-    target: 2,
-    demand: { reason: "manual" },
-  });
+  f.sql("UPDATE pools SET override_kind = 'open', override_count = 2");
+  await expectPassAfter(f, 1, { target: 2, reason: "manual" });
   expect(f.operations()).toEqual([]);
 });
 
@@ -1777,7 +1707,7 @@ test("queue idle reclamation anchors queueIdleSince to latestFinish only when la
 
   // poolIdleMinutes is 2 -> reclaims at finishedAt + 2m (50s earlier than t0 + 1m + 2m).
   f.advance(minute + 10_000);
-  expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  await expectPass(f, { outcome: "submitted", target: 0 });
   expect(f.operations().map(({ target }) => target)).toEqual(['{"runners":0}']);
 
   // An older latestFinish <= previous.observedAt must NOT backdate queueIdleSince to previous.observedAt.
@@ -1800,12 +1730,9 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   const f = await spent(fixed(2));
 
   let bucketScans = 0;
-  const realRunBatch = f.store.runBatch.bind(f.store);
-  f.store.runBatch = async (statements) => {
-    if (statements.some(({ sql }) => sql.includes("FROM metric_buckets AS b")))
-      bucketScans++;
-    return realRunBatch(statements);
-  };
+  beforeBatch(f, (has) => {
+    if (has("FROM metric_buckets AS b")) bucketScans++;
+  });
 
   // Without any budget limit, first pass still records budget_state usage and evaluated_at.
   await runPass(f.deps);
@@ -1828,12 +1755,12 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   expect(bucketScans).toBe(2);
 
   // Next pass with unchanged watermarks/rate-cards/policy/pods -> cache hit, zero extra bucket scans.
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
   expect(bucketScans).toBe(2);
 
   // Advancing rollup:five-minute watermark invalidates the cache and triggers a fresh scan.
   f.advance(minute);
-  f.observe.run(
+  f.sql(
     "UPDATE metric_watermarks SET position = ? WHERE name = 'rollup:five-minute'",
     [f.now],
   );
@@ -1842,7 +1769,7 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
 
   // Moving a runner to deleted changes active pod/runner state and invalidates the cache.
   f.advance(minute);
-  f.observe.run(
+  f.sql(
     "UPDATE runners SET state = 'deleted', deleted_at = ? WHERE runner_id = 'runner-1'",
     [f.now],
   );
@@ -1860,11 +1787,10 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
     ),
     scalingJson: JSON.stringify(fixed(1)),
   });
-  f.observe
-    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+  f.sql(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-a2', 'pool-a', 2, 'ci-2', 'app-a2', '${digest}', 'ready', 'ka2', 1),
            ('runner-b1', 'pool-b', 1, 'b-1', 'app-b1', '${digest}', 'ready', 'kb1', 1)`);
-  f.observe.run(
+  f.sql(
     "INSERT INTO metric_watermarks (name, position) VALUES ('collected:app-b1', ?)",
     [f.now],
   );
@@ -1872,7 +1798,7 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   await runPass(f.deps);
   const scansBeforeShift = bucketScans;
   // Swap which pool holds the single unmeasured app (global count stays 1, per-pool map flips).
-  f.observe.run(
+  f.sql(
     "UPDATE metric_watermarks SET name = 'collected:app-a2' WHERE name = 'collected:app-b1'",
   );
   f.advance(minute);
@@ -1883,7 +1809,7 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   f.advance(25 * minute);
   f.finishAll();
   const scansBeforeStale = bucketScans;
-  expect(await f.pass()).toMatchObject({
+  await expectPass(f, {
     outcome: "steady",
     target: 1,
     budget: "budget-usage-unavailable",
@@ -2038,25 +1964,22 @@ test("control loop replaces runners with failing extra containers, rate-limits r
   const f = await fixture(fixed(1));
   const pgDigest = `sha256:${"e".repeat(64)}`;
   const oldPgDigest = `sha256:${"1".repeat(64)}`;
-  f.observe.run(
-    "UPDATE pools SET extra_containers_json = ? WHERE pool_id = 'pool-a'",
-    [
-      JSON.stringify([
-        {
+  f.sql("UPDATE pools SET extra_containers_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify([
+      {
+        name: "postgres",
+        registryId: "dockerhub",
+        image: {
+          namespace: "library",
           name: "postgres",
-          registryId: "dockerhub",
-          image: {
-            namespace: "library",
-            name: "postgres",
-            tag: "16-alpine",
-            digest: pgDigest,
-          },
-          cpuMillis: 1_000,
-          memoryMiB: 2_048,
+          tag: "16-alpine",
+          digest: pgDigest,
         },
-      ]),
-    ],
-  );
+        cpuMillis: 1_000,
+        memoryMiB: 2_048,
+      },
+    ]),
+  ]);
   const { runnerId } = f.addRunner();
   const logs: Array<{
     event: string;
@@ -2110,7 +2033,7 @@ test("control loop replaces runners with failing extra containers, rate-limits r
     const result = await f.pass();
     expect(result).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
     const operation = submitted(f, result);
-    f.observe.run(
+    f.sql(
       "UPDATE operations SET phase = 'done', finished_at = ? WHERE id = ?",
       [f.now - ago, result.operationId ?? null],
     );
@@ -2123,7 +2046,7 @@ test("control loop replaces runners with failing extra containers, rate-limits r
 
   // 2. After 3 container-unhealthy replacements in 30 minutes, rate-limit kicks in: no 4th replace-runner; pauses agent instead.
   for (let i = 2; i <= 3; i++) {
-    f.observe.run(
+    f.sql(
       `INSERT INTO operations (id, pool_id, runner_id, request_key, request_hash, expected_revision, kind,
       affects_capacity, target_json, initiator_type, initiator_id, reason, intent_id, policy_revision, phase, next_at, deadline, finished_at)
       VALUES (?, 'pool-a', ?, ?, ?, 0, 'replace-runner', 1, '{}', 'system', 'control-loop', 'container-unhealthy', ?, 1, 'done', ?, ?, ?)`,
@@ -2165,15 +2088,8 @@ test("control loop replaces runners with failing extra containers, rate-limits r
       ramBytes: 128 * 2 ** 20,
       ephemeralStorageBytes: 1024,
     });
-  const origRunBatch = f.deps.store.runBatch.bind(f.deps.store);
-  f.deps.store = Object.assign(Object.create(f.deps.store), {
-    runBatch: async (statements: Parameters<typeof origRunBatch>[0]) => {
-      if (statements.some((stmt) => stmt.sql.includes("pod_evictions"))) {
-        throw new Error("disk-io-error");
-      }
-      return origRunBatch(statements);
-    },
-    submitOperation: f.deps.store.submitOperation.bind(f.deps.store),
+  beforeBatch(f, (has) => {
+    if (has("pod_evictions")) throw new Error("disk-io-error");
   });
   await runPass(f.deps);
   expect(logs).toContainEqual(
@@ -2190,10 +2106,9 @@ test("control loop replaces runners with failing extra containers, rate-limits r
 /** A Standard runner: 2 cores and 8 GB, three to an 8-core, 32 GB pod. */
 const standard = { cpuMillis: 2_000, memoryMiB: 8_192 };
 const useStandardRunners = (f: Fixture) =>
-  f.observe.run(
-    "UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'",
-    [JSON.stringify({ limits: standard, overrides: [] })],
-  );
+  f.sql("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: standard, overrides: [] }),
+  ]);
 const packingLimits = () =>
   podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
 const primary = { appIndex: 1, role: "primary" };
@@ -2226,8 +2141,7 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
   });
 
   // 1. Scale up from 0 with 1 queued job -> picks remainder pod FIRST (target = 1, not 3!).
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "submitted",
     target: 1,
     podScaling: {
@@ -2258,8 +2172,7 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
   const remPod = addPod("app-rem", "pod-rem-1", 1, f.now - 5 * minute);
   f.status.set(remPod[0]!.agentId, { busy: "job-1", paused: false });
   queuedJobs = 4;
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "submitted",
     target: 4,
     podScaling: {
@@ -2282,8 +2195,7 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
   await runPass(f.deps);
   f.advance(2 * minute + 1_000);
   // Only the idle remainder pod can be trimmed, leaving the 3-runner busy pod intact (target = 3, NOT 2 or 1!).
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "submitted",
     target: 3,
     podScaling: {
@@ -2296,27 +2208,21 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
 
   // 4. With ONLY the busy 3-runner pod left (1 busy + 2 idle), even after idle timeout with 1 job,
   // trimIdleRunners skips the idle siblings because their pod has a busy sibling (stays steady at 3).
-  f.observe.run("DELETE FROM runners WHERE runner_id = ?", [
-    remPod[0]!.runnerId,
-  ]);
+  f.sql("DELETE FROM runners WHERE runner_id = ?", [remPod[0]!.runnerId]);
   f.registrations.splice(
     f.registrations.findIndex((r) => r.id === remPod[0]!.agentId),
     1,
   );
   f.advance(3 * minute);
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "steady",
     target: 3,
     podScaling: { direction: "steady", targetRunners: 3, scaleDown: [] },
   });
 
   // 4b. Even when a manual stop override asks for 0 runners, the busy sibling blocks spinning down the 3-runner pod!
-  f.observe.run(
-    "UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'",
-  );
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  f.sql("UPDATE pools SET override_kind = 'stop'");
+  await expectPass(f, {
     outcome: "steady",
     target: 3,
     podScaling: {
@@ -2327,9 +2233,7 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
       blockedByBusySibling: 1,
     },
   });
-  f.observe.run(
-    "UPDATE pools SET override_kind = NULL WHERE pool_id = 'pool-a'",
-  );
+  f.sql("UPDATE pools SET override_kind = NULL");
 
   // 5. Remainder-last-down & scale-to-zero: both primary pod (3, all idle) and remainder pod (1, all idle) are idle.
   // Queue drops to 0 and idle timeout elapses -> primary pod removed BEFORE remainder pod to reach 0!
@@ -2339,8 +2243,7 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
   queuedJobs = 0;
   await runPass(f.deps);
   f.advance(2 * minute + 1_000);
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "submitted",
     target: 0,
     podScaling: {
@@ -2379,8 +2282,7 @@ test("control loop reads live readPodPackingLimits, groups packed apps accuratel
 
   // Queue wants 3 runners (deficit = 1 over the 2 running legacy runners) -> picks remainder App 2 (1/pod) because legacy pod did NOT consume App 2's slot!
   f.deps.buildkite.getQueueDemand = async () => ({ jobs: 3, at: f.now });
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "submitted",
     target: 3,
     podScaling: {
@@ -2396,7 +2298,7 @@ test("control loop reads live readPodPackingLimits, groups packed apps accuratel
   f.finishAll();
 
   // Also test scale-down dispatch includes ordered retireRunnerIds (primary packed app first, remainder last).
-  f.observe.run("DELETE FROM runners WHERE runner_id = 'legacy-packed'");
+  f.sql("DELETE FROM runners WHERE runner_id = 'legacy-packed'");
   f.registrations.length = 0;
   f.insertRunner("packed-pri", 2, "ci-02", "app-pri", {
     resources: { ...packedPrimary, replicas: 1 },
@@ -2411,11 +2313,7 @@ test("control loop reads live readPodPackingLimits, groups packed apps accuratel
   f.deps.buildkite.getQueueDemand = async () => ({ jobs: 0, at: f.now });
   await runPass(f.deps);
   f.advance(2 * minute + 1_000);
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
-    outcome: "submitted",
-    target: 0,
-  });
+  await expectPass(f, { outcome: "submitted", target: 0 });
   expect(f.target()).toMatchObject({
     runners: 0,
     retireRunnerIds: ["packed-pri", "packed-rem"],
@@ -2447,8 +2345,7 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
   f.register("ci-02", "app-rem", "pod-rem-1", finishedAt);
 
   // 1. Target 7 (only 1 of 3 primary replicas selected in planPodScaling): must NOT delete the 3x3 app (would drop 10 -> 1 and rebuild!).
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
+  await expectPass(f, {
     outcome: "steady",
     target: 10,
     podScaling: { direction: "steady", targetRunners: 10, scaleDown: [] },
@@ -2456,16 +2353,11 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
   expect(f.operations()).toHaveLength(0);
 
   // 2. Target 1 (all 3 replicas of 3x3 primary selected, remainder stays): retires packed-pri cleanly while keeping packed-rem!
-  f.observe
-    .query(
-      "UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'",
-    )
-    .run(JSON.stringify(fixed(1)));
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
-    outcome: "submitted",
-    target: 1,
-  });
+  f.sql(
+    "UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'",
+    [JSON.stringify(fixed(1))],
+  );
+  await expectPass(f, { outcome: "submitted", target: 1 });
   expect(f.target()).toMatchObject({
     runners: 1,
     retireRunnerIds: ["packed-pri"],
@@ -2473,14 +2365,8 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
   f.finishAll();
 
   // 3. Target 0 (manual stop override; all 3 primary replicas + 1x1 remainder all idle & selected): retires primary first, remainder last -> 0!
-  f.observe.run(
-    "UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'",
-  );
-  expect(await f.pass()).toMatchObject({
-    poolId: "pool-a",
-    outcome: "submitted",
-    target: 0,
-  });
+  f.sql("UPDATE pools SET override_kind = 'stop'");
+  await expectPass(f, { outcome: "submitted", target: 0 });
   expect(f.target()).toMatchObject({
     runners: 0,
     retireRunnerIds: ["packed-pri", "packed-rem"],
@@ -2488,37 +2374,26 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
 
   // A new cap during a queue move cannot retire a fraction of the source app.
   f.finishAll();
-  f.observe.run("UPDATE pools SET override_kind=NULL");
-  f.observe.run(
+  f.sql("UPDATE pools SET override_kind=NULL");
+  f.sql(
     "UPDATE capacity_policy SET admin_ceiling=19, operating_maximum=19 WHERE scope_kind='pool'; UPDATE capacity_policy SET admin_ceiling=19 WHERE scope_kind='fleet'",
   );
-  await saveSetup(f, {
-    queue: {
-      clusterId: "cluster",
-      queueId: crypto.randomUUID(),
-      queueKey: "next",
-    },
-    token: new Uint8Array([2]),
-    rollQueue: true,
-  });
-  f.observe.run(
+  await moveQueue(f);
+  f.sql(
     "UPDATE capacity_policy SET operating_maximum=7 WHERE scope_kind='pool'",
   );
   const list = f.deps.buildkite.listAgents;
   f.deps.buildkite.listAgents = async (id) => (id === queueId ? list(id) : []);
   f.advance(minute);
   const count = f.operations().length;
-  expect(await f.pass()).toMatchObject({
-    target: 10,
-    outcome: "upgrade-waiting-for-room",
-  });
+  await expectPass(f, { target: 10, outcome: "upgrade-waiting-for-room" });
   expect(f.operations()).toHaveLength(count);
 });
 
 test("a runner left on a removed toolchain variant tag is outdated and upgrades to the pool's shared image", async () => {
   const f = await fixture(fixed(1));
   f.addRunner();
-  f.observe.run(
+  f.sql(
     "UPDATE runners SET release_digest = 'tag:0.2.0-rust' WHERE pool_id = 'pool-a'",
   );
   const [pool] = await readPoolReleases(f.store, ["pool-a"]);
@@ -2526,10 +2401,7 @@ test("a runner left on a removed toolchain variant tag is outdated and upgrades 
   const sharedDigest = pool?.digest ?? "";
   expect(sharedDigest).toMatch(/^sha256:/);
 
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 1,
-  });
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 1 });
   expect(f.operations()).toEqual([
     expect.objectContaining({
       kind: "replace-runner",
@@ -2548,11 +2420,10 @@ test("a runner left on a removed toolchain variant tag is outdated and upgrades 
 test("a shared pool scales by supervisor instead of rounding one queued job to a packed pod", async () => {
   const f = await fixture(queuePolicy, { ceiling: 3 });
   useStandardRunners(f);
-  f.observe.run("UPDATE pools SET routing_backend = 'shared'");
+  f.sql("UPDATE pools SET routing_backend = 'shared'");
   f.deps.podPackingLimits = packingLimits();
   f.deps.refreshSharedJobs = async () => {
-    f.observe
-      .run(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
+    f.sql(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
       VALUES ('bk-job','ci-linux','pool-a','waiting')`);
   };
   const up = await f.pass();
@@ -2569,20 +2440,20 @@ test.each(["shared", "github"])(
   async (backend) => {
     const f = await fixture(queuePolicy, { ceiling: 2 });
     const shared = backend === "shared";
-    f.observe.run(
+    f.sql(
       shared
         ? "UPDATE pools SET routing_backend = 'shared'"
         : `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
       queue_key = NULL, encrypted_agent_token = NULL`,
     );
-    f.observe.run(
+    f.sql(
       "INSERT INTO github_installations(installation_id, account_login, account_type) VALUES (1, 'team', 'Organization')",
     );
-    f.observe.run(
+    f.sql(
       "INSERT INTO github_repositories(repository_id, installation_id, full_name, private, enabled) VALUES (1, 1, 'team/repo', 1, 1)",
     );
     const job = (id: number, event: string) =>
-      f.observe.run(
+      f.sql(
         `INSERT INTO github_jobs
     (job_id, repository_id, installation_id, run_id, event, labels, created_at, status, received_at,
       evidence_event, trigger_actor, trigger_association, is_fork)
@@ -2611,53 +2482,48 @@ test.each(["shared", "github"])(
       policy_result: "blocked-actor",
     });
     expect((await f.pass()).target).toBe(0);
-    f.observe.run(
+    f.sql(
       "UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled'",
     );
     job(2, "push");
-    expect(await f.pass()).toMatchObject({ outcome: "submitted", target: 1 });
+    await expectPass(f, { outcome: "submitted", target: 1 });
     f.finishAll();
     const { runnerId } = f.addRunner();
-    f.observe.run(
-      "UPDATE runners SET supervised = 1, release_version = '0.2.0'",
-    );
+    f.sql("UPDATE runners SET supervised = 1, release_version = '0.2.0'");
     await f.store.runBatch([
       issueRunnerCredential(runnerId, mintRunnerToken().hash),
     ]);
-    f.observe.run("UPDATE runner_credentials SET token_hash = randomblob(32)");
+    f.sql("UPDATE runner_credentials SET token_hash = randomblob(32)");
     if (shared) {
-      f.observe
-        .run(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
+      f.sql(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
       VALUES ('bk-job', 'ci-linux', 'pool-a', 'running')`);
       job(3, "schedule");
-      expect(await f.pass()).toMatchObject({
+      await expectPass(f, {
         outcome: "submitted",
         target: 2,
         demand: { count: 3 },
       });
       f.finishAll();
-      f.observe.run(
+      f.sql(
         "UPDATE queue_receipts SET state = 'completed' WHERE buildkite_id IS NOT NULL",
       );
     }
-    f.observe.run(
+    f.sql(
       "UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled' WHERE status = 'queued'",
     );
     expect((await f.pass()).target).toBe(1);
     f.advance(minute);
     job(4, "push");
     expect((await f.pass()).target).toBe(1);
-    f.observe.run(
+    f.sql(
       `INSERT INTO runner_claims (claim_id, runner_id, pool_id, job_id, claimed_at, expires_at, dispatched_at,
     actual_github_id) SELECT 'live', 'runner-1', 'pool-a', id, 1, ?, 2, 4 FROM queue_receipts WHERE github_id = 4`,
       [f.now + 2 * minute],
     );
-    f.observe.run(
-      "UPDATE github_jobs SET status = 'in_progress' WHERE job_id = 4",
-    );
+    f.sql("UPDATE github_jobs SET status = 'in_progress' WHERE job_id = 4");
     f.advance(minute);
     expect((await f.pass()).demand?.reason).toBe("busy");
-    f.observe.run(
+    f.sql(
       "UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled' WHERE job_id = 4",
     );
     expect((await f.pass()).target).toBe(1);
@@ -2668,10 +2534,7 @@ test.each(["shared", "github"])(
     });
     f.advance(minute);
     expect((await f.pass()).target).toBe(1);
-    expect(await passEvery(f, 1)).toMatchObject({
-      target: 0,
-      outcome: "submitted",
-    });
+    await expectPassAfter(f, 1, { target: 0, outcome: "submitted" });
     expect(providerReads).toBe(0);
     expect(refreshes > 0).toBe(shared);
   },
@@ -2681,17 +2544,8 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
   const f = await fixture(fixed(1), { ceiling: 3 });
   const busy = f.addRunner();
   f.addRunner();
-  const next = {
-    clusterId: "cluster",
-    queueId: crypto.randomUUID(),
-    queueKey: "next",
-  };
-  await saveSetup(f, {
-    queue: next,
-    token: new Uint8Array([2]),
-    rollQueue: true,
-  });
-  f.observe.run(
+  const next = await moveQueue(f);
+  f.sql(
     "UPDATE capacity_policy SET operating_maximum=2 WHERE scope_kind='pool'",
   );
   f.status.set(busy.agentId, { busy: job(1), paused: false });
@@ -2703,17 +2557,15 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
     if (missing) throw new Error("unavailable");
     return [];
   };
-  expect(await f.pass()).toMatchObject({ target: 2 });
+  await expectPass(f, { target: 2 });
   expect(rollouts(f)).toHaveLength(0);
   missing = false;
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "upgrade-waiting-for-room",
-  });
+  await expectPassAfter(f, 1, { outcome: "upgrade-waiting-for-room" });
   expect(rollouts(f)).toHaveLength(0);
-  f.observe.run(
+  f.sql(
     "UPDATE capacity_policy SET admin_ceiling=3, operating_maximum=3 WHERE scope_kind='pool'",
   );
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f)).toHaveLength(1);
   expect(rollouts(f)[0]).toMatchObject({
     runner: "runner-2",
@@ -2726,30 +2578,22 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
   });
   f.finishAll();
   // The busy source still exists, but operators can add destination capacity.
-  f.observe.run("UPDATE pools SET override_kind='open', override_count=4");
-  expect(await passEvery(f, 1)).toMatchObject({
+  f.sql("UPDATE pools SET override_kind='open', override_count=4");
+  await expectPassAfter(f, 1, {
     demand: { reason: "manual", count: 4 },
     outcome: "submitted",
     target: 3,
   });
   f.finishAll();
-  f.observe.run("UPDATE pools SET override_kind='stop', override_count=NULL");
-  expect(await passEvery(f, 1)).toMatchObject({
-    outcome: "submitted",
-    target: 0,
-  });
+  f.sql("UPDATE pools SET override_kind='stop', override_count=NULL");
+  await expectPassAfter(f, 1, { outcome: "submitted", target: 0 });
 });
 
 test("a recovered queue successor uses the occupied spare slot to finish its own rollout", async () => {
   const f = await fixture(fixed(2), { ceiling: 4 });
   const original = f.addRunner();
   const second = f.addRunner();
-  const queue = {
-    clusterId: "cluster",
-    queueId: crypto.randomUUID(),
-    queueKey: "next",
-  };
-  await saveSetup(f, { queue, token: new Uint8Array([2]), rollQueue: true });
+  await moveQueue(f);
   f.deps.buildkite.listAgents = async (id) =>
     f.registrations.filter(
       (r) => r.queue === (id === queueId ? "ci-linux" : "next"),
@@ -2770,33 +2614,33 @@ test("a recovered queue successor uses the occupied spare slot to finish its own
     const dest = f.registrations.at(-1);
     if (!dest) throw new Error("Missing successor");
     dest.queue = "next";
-    f.observe.run(
+    f.sql(
       "UPDATE runners SET config_revision=1,create_request_key=? || ':' || slot WHERE runner_id=?",
       [id, next.runnerId],
     );
   }
   // A target that includes both spares would supersede a drain on the next pass.
   f.status.set(original.agentId, { busy: null, paused: false });
-  f.observe.run("UPDATE pools SET override_kind='open', override_count=4");
-  expect(await passEvery(f, 1)).toMatchObject({
+  f.sql("UPDATE pools SET override_kind='open', override_count=4");
+  await expectPassAfter(f, 1, {
     outcome: "upgrade-waiting-for-room",
     target: 4,
   });
   expect(rollouts(f)).toHaveLength(2);
   // Even with a counted target, keep the verified replacements while both sources are busy.
   f.status.set(original.agentId, { busy: job(1), paused: false });
-  f.observe.run("UPDATE pools SET override_count=3");
+  f.sql("UPDATE pools SET override_count=3");
   f.status.set(second.agentId, { busy: job(2), paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({
+  await expectPassAfter(f, 1, {
     outcome: "upgrade-waiting-for-idle",
     target: 3,
   });
   f.status.set(second.agentId, { busy: null, paused: false });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted" });
+  await expectPassAfter(f, 1, { outcome: "submitted" });
   expect(rollouts(f).at(-1)).toMatchObject({
     kind: "replace-runner",
     runner: second.runnerId,
     target: expect.stringContaining('"queueSuccessor":"runner-4"'),
   });
-  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+  await expectPassAfter(f, 1, { outcome: "operation-active" });
 });
