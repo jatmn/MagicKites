@@ -55,15 +55,17 @@ const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const jobId = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
 const cleanup: Array<() => unknown> = [];
 
+/** A command job waiting in the ci-linux queue since this time. */
+const scheduled = (
+  id: string,
+  sinceMs: number,
+  { priority = 0, rules = ["queue=ci-linux"] } = {},
+) => ({ id, rules, priority, runnableAt: new Date(sinceMs).toISOString() });
+
 /** Answer the live jobs GraphQL reads with these scheduled command jobs. */
 function scheduledJobsResponse(
   init: RequestInit,
-  jobs: {
-    id: string;
-    rules: string[];
-    priority: number;
-    runnableAt: string;
-  }[],
+  jobs: ReturnType<typeof scheduled>[],
 ) {
   const { query } = JSON.parse(String(init.body)) as { query: string };
   if (query.includes("LiveJobQueues")) {
@@ -135,6 +137,14 @@ type LoggedEvent = {
   event: string;
   detail?: Record<string, string | number> | undefined;
 };
+
+/** A manager's `log` option and what it recorded. */
+function recordedLog() {
+  const events: LoggedEvent[] = [];
+  const log: ManagerParts["log"] = (event, detail) =>
+    events.push({ event, detail });
+  return { events, log };
+}
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
@@ -552,6 +562,12 @@ async function fixture(
       observe.query(sql).all(...values),
     readRow: (sql: string, ...values: SQLQueryBindings[]) =>
       observe.query(sql).get(...values),
+    /** The values of a query for one column, from every row. */
+    readColumn: (sql: string, ...values: SQLQueryBindings[]) =>
+      observe
+        .query(sql)
+        .values(...values)
+        .flat(),
     directory,
     /** Change one seeded row: `setPool("pool-a", "region = ?", "UK")`. */
     setPool: setRow("pools", "pool_id"),
@@ -602,6 +618,10 @@ function seed(observe: Database, routing?: "shared") {
       "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
     );
 }
+
+/** Move a pool to GitHub, without the Buildkite queue it had. */
+const githubRoute = `routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+  queue_key = NULL, encrypted_agent_token = NULL`;
 
 /** A migrated store holding pool-a, its runner and pool-b. */
 async function seededFixture(
@@ -784,7 +804,8 @@ test("access requests, named grants, scoped teams and immediate revocation use t
 });
 
 test("access history and first-time requests stay bounded while retaining signed-in profiles", async () => {
-  const { observe, readRow, callback, edit } = await accessFixture();
+  const { observe, readRow, readColumn, callback, edit } =
+    await accessFixture();
   observe.exec(`
     WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000)
     INSERT INTO access_identities (account_id, login, requested_at) SELECT n, 'pending', n FROM seq;
@@ -792,27 +813,27 @@ test("access history and first-time requests stay bounded while retaining signed
     INSERT INTO access_events (at, actor, action, detail) SELECT n, 321, 'Denied sign-in', 'pending' FROM seq;
   `);
   expect((await callback(2001)).status).toBe(403);
-  expect(readRow("SELECT count(*) AS n FROM access_events")).toEqual({
-    n: 10000,
-  });
+  expect(readColumn("SELECT count(*) FROM access_events")).toEqual([10000]);
   expect(
     readRow("SELECT action, actor FROM access_events ORDER BY id DESC LIMIT 1"),
   ).toEqual({ action: "Denied sign-in", actor: 2001 });
   expect(
-    readRow(
-      "SELECT count(*) AS n FROM access_identities WHERE requested_at IS NOT NULL",
+    readColumn(
+      "SELECT count(*) FROM access_identities WHERE requested_at IS NOT NULL",
     ),
-  ).toEqual({ n: 1000 });
+  ).toEqual([1000]);
   expect(
-    readRow("SELECT account_id FROM access_identities WHERE account_id = 1"),
-  ).toBeNull();
+    readColumn("SELECT account_id FROM access_identities WHERE account_id = 1"),
+  ).toEqual([]);
   await edit({ action: "ignore", id: 2001 });
   expect(
-    readRow("SELECT account_id FROM access_identities WHERE account_id = 2001"),
-  ).toBeNull();
+    readColumn(
+      "SELECT account_id FROM access_identities WHERE account_id = 2001",
+    ),
+  ).toEqual([]);
   expect(
-    readRow("SELECT login FROM access_identities WHERE account_id = 1234"),
-  ).toEqual({ login: "octo" });
+    readColumn("SELECT login FROM access_identities WHERE account_id = 1234"),
+  ).toEqual(["octo"]);
 });
 
 test("a queued scale operation rechecks the initiating team's current grants before dispatch", async () => {
@@ -836,11 +857,7 @@ test("a queued scale operation rechecks the initiating team's current grants bef
   });
   f.identity.id = 5678;
   const user = await signedIn(f.send);
-  await user.operate(
-    "pool-c",
-    { action: "scale", runners: 1, revision: 1 },
-    "team-scale",
-  );
+  await user.scale("pool-c", { runners: 1, revision: 1 }, "team-scale");
   await f.edit({ action: "delete-team", name: "Operators" });
   await f.pump.pass();
   expect(
@@ -1576,8 +1593,7 @@ test.each(["github", "shared"])(
     const f = await readerFixture({ grants: "1234:admin:*" });
     f.observe.run(
       backend === "github"
-        ? `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
-      queue_key = NULL, encrypted_agent_token = NULL`
+        ? `UPDATE pools SET ${githubRoute}`
         : "UPDATE pools SET routing_backend = 'shared'",
     );
     f.observe
@@ -1807,7 +1823,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
 });
 
 test("counts a missing list registration confirmed connected by a direct lookup", async () => {
-  const { fleet, observe, providers, calls, advance } = await readerFixture();
+  const { fleet, setRunner, providers, calls, advance } = await readerFixture();
   expect((await fleet()).totals.connectedAgents).toBe(1);
 
   advance(10_000);
@@ -1821,9 +1837,7 @@ test("counts a missing list registration confirmed connected by a direct lookup"
     runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
   });
 
-  observe.run(
-    "UPDATE runners SET state = 'draining' WHERE runner_id = 'runner-a'",
-  );
+  setRunner("runner-a", "state = 'draining'");
   providers.agent = async (id) =>
     registration({ id, connectionState: "disconnected" });
   const disconnected = await fleet();
@@ -1836,13 +1850,12 @@ test("counts a missing list registration confirmed connected by a direct lookup"
 });
 
 test("a rolling queue observes only the right registration for each app and keeps failures unknown", async () => {
-  const { pool, observe, providers, calls, advance } = await readerFixture();
+  const { pool, observe, setRunner, setPool, providers, calls, advance } =
+    await readerFixture();
   observe.run(
     `UPDATE runners SET previous_queue_json = (SELECT json_object('clusterId',cluster_id,'queueId',queue_id,'queueKey',queue_key) FROM pools WHERE pool_id='pool-a')`,
   );
-  observe.run(
-    "UPDATE pools SET queue_id='next', queue_key='next-key' WHERE pool_id='pool-a'",
-  );
+  setPool("pool-a", "queue_id='next', queue_key='next-key'");
   observe.run(`INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
     VALUES ('new','pool-a',2,'ci-02','app-new','digest','ready','next',2)`);
   const successor = registration({
@@ -1917,9 +1930,7 @@ test("a rolling queue observes only the right registration for each app and keep
     queueAgents: null,
     agentsReadable: false,
   });
-  observe.run(
-    "UPDATE runners SET state='deleted',deleted_at=3 WHERE runner_id='runner-a'",
-  );
+  setRunner("runner-a", "state='deleted',deleted_at=3");
   expect(await pool()).toMatchObject({
     queue: "next-key",
     queueAgents: [{ id: "agent-new" }],
@@ -2475,7 +2486,7 @@ test("publishes repeated slow refreshes while their replacements are pending", a
 });
 
 test("a late refresh cannot publish a runner removed by the store", async () => {
-  const { pool, observe, providers, advance, calls } = await readerFixture();
+  const { pool, setRunner, providers, advance, calls } = await readerFixture();
 
   const oldOverview = Promise.withResolvers<ReturnType<typeof overview>>();
   providers.overview = () => oldOverview.promise;
@@ -2486,9 +2497,7 @@ test("a late refresh cannot publish a runner removed by the store", async () => 
   });
 
   advance(60_000);
-  observe.run(
-    "UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'",
-  );
+  setRunner("runner-a", "state = 'deleted', deleted_at = 2");
   const replacement =
     Promise.withResolvers<Awaited<ReturnType<typeof providers.agents>>>();
   providers.agents = () => replacement.promise;
@@ -2523,15 +2532,13 @@ test("a late refresh cannot publish a runner removed by the store", async () => 
 });
 
 test("a delayed store snapshot cannot replace a newer pool observation", async () => {
-  const { pool, observe, parts, calls } = await readerFixture();
+  const { pool, setRunner, parts, calls } = await readerFixture();
 
   const { started, release } = delayNextPoolRead(parts);
   const older = pool();
   await started;
 
-  observe.run(
-    "UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'",
-  );
+  setRunner("runner-a", "state = 'deleted', deleted_at = 2");
   const empty = {
     desired: null,
     inFlight: 0,
@@ -2608,11 +2615,11 @@ test("a delayed detail read cannot restore a pool omitted by a newer detail read
 test("slow session and pool reads end in a 503 within the request budget", async () => {
   const f = await seededFixture();
   const session = await signIn(f.send);
-  const logged: LoggedEvent[] = [];
+  const { events: logged, log } = recordedLog();
   const slow = createManager({
     ...f.parts,
     fleetBudgetMs: 100,
-    log: (event, detail) => logged.push({ event, detail }),
+    log,
     store: {
       ...f.parts.store,
       find: (tokenHash: string) =>
@@ -2700,10 +2707,8 @@ test("database reads that finish in time still leave room for a partial response
 });
 
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
-  const logged: LoggedEvent[] = [];
-  const { send, statusOf, providers } = await seededFixture({
-    log: (event, detail) => logged.push({ event, detail }),
-  });
+  const { events: logged, log } = recordedLog();
+  const { send, statusOf, providers } = await seededFixture({ log });
   const user = await signedInReader(send);
   providers.sessionFailure = true;
   await user.get("/v1/fleet", 503);
@@ -2793,17 +2798,21 @@ async function signedIn(send: Send) {
     (path: string, body: unknown, status = 200, extra?: Extra) =>
       bodyOf(send(path, init(body, method, extra)), path, status);
   const post = write("POST");
+  /** Submit a pool operation under this idempotency key. */
+  const operate = (pool: string, body: object, key: string, status = 202) =>
+    post(`/v1/pools/${pool}/operations`, body, status, {
+      "Idempotency-Key": key,
+    });
+  type Scale = { runners: number; revision: number };
   return {
     ...user,
     init,
     post,
     put: write("PUT"),
     delete: write("DELETE"),
-    /** Submit a pool operation under this idempotency key. */
-    operate: (pool: string, body: object, key: string, status = 202) =>
-      post(`/v1/pools/${pool}/operations`, body, status, {
-        "Idempotency-Key": key,
-      }),
+    operate,
+    scale: (pool: string, request: Scale, key: string, status?: number) =>
+      operate(pool, { action: "scale", ...request }, key, status),
   };
 }
 
@@ -2857,6 +2866,15 @@ const refusesConfiguration =
       ),
     ).toMatchObject({ error: "invalid-field", field });
 
+/** A refusal that names the field to correct. */
+const fieldError = (error: string, field: string) => ({ error, field });
+
+/** The same limits for every container of a runner. */
+const resources = (cpuMillis: number, memoryMiB: number) => ({
+  limits: { cpuMillis, memoryMiB },
+  overrides: [],
+});
+
 const newPool = {
   id: "pool-c",
   clusterId: "1f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
@@ -2873,6 +2891,13 @@ const newPool = {
     tag: "0.2.0",
     digest: `sha256:${"c".repeat(64)}`,
   },
+};
+
+/** The same pool with a token the manager creates in Buildkite. */
+const generatedTokenPool = {
+  ...newPool,
+  agentToken: undefined,
+  generateAgentToken: true,
 };
 
 test("pool placement validates the complete region list on create and partial updates", async () => {
@@ -2895,10 +2920,9 @@ test("pool placement validates the complete region list on create and partial up
       ["x".repeat(33)],
       Array.from({ length: 16 }, (_, i) => String(i)),
     ].map(async (invalid) => {
-      expect(await create(invalid, 400)).toMatchObject({
-        error: "invalid-field",
-        field: "additionalRegions",
-      });
+      expect(await create(invalid, 400)).toMatchObject(
+        fieldError("invalid-field", "additionalRegions"),
+      );
     }),
   );
   await create([" UK ", "SG"], 201);
@@ -2924,8 +2948,8 @@ test("pool placement validates the complete region list on create and partial up
     "additionalRegions",
   );
   expect(
-    f.readRow("SELECT config_revision FROM pools WHERE pool_id='pool-c'"),
-  ).toEqual({ config_revision: 3 });
+    f.readColumn("SELECT config_revision FROM pools WHERE pool_id='pool-c'"),
+  ).toEqual([3]);
 });
 
 test("GitHub-only setup skips Buildkite checks, persists across reads and never dispatches to Buildkite", async () => {
@@ -2941,7 +2965,7 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
   for (const routingBackend of [undefined, "buildkite", "shared"]) {
     expect(
       await create({ ...newPool, routingBackend, agentToken: undefined }, 400),
-    ).toMatchObject({ error: "invalid-field", field: "agentToken" });
+    ).toMatchObject(fieldError("invalid-field", "agentToken"));
   }
   expect(
     await create({ ...newPool, routingBackend: "other" }, 400),
@@ -2973,11 +2997,7 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
   expect(await user.get("/v1/fleet")).toMatchObject({
     pools: [{ id: pool.id, routingBackend: "github", queueAgents: [] }],
   });
-  await user.operate(
-    "pool-c",
-    { action: "scale", runners: 1, revision: 0 },
-    "scale-github-1",
-  );
+  await user.scale("pool-c", { runners: 1, revision: 0 }, "scale-github-1");
   expect(f.store.listPools("*")).toMatchObject([
     { routingBackend: "github", queueId: null },
   ]);
@@ -2989,10 +3009,10 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
   );
   await user.delete("/v1/pools/pool-c", { revision: 1 }, 204);
   expect(
-    f.readRow(
+    f.readColumn(
       "SELECT encrypted_agent_token FROM pools WHERE pool_id = 'pool-c'",
     ),
-  ).toEqual({ encrypted_agent_token: null });
+  ).toEqual([null]);
 });
 
 test("route edits are fenced by live runners and revision, and remove or restore all queue credentials together", async () => {
@@ -3018,10 +3038,9 @@ test("route edits are fenced by live runners and revision, and remove or restore
   const shared = { revision: 1, routingBackend: "shared" };
   const { clusterId, queueId, queueKey, agentToken } = newPool;
   const queue = { clusterId, queueId, queueKey };
-  expect(await edit("pool-b", shared)).toMatchObject({
-    error: "invalid-field",
-    field: "queue",
-  });
+  expect(await edit("pool-b", shared)).toMatchObject(
+    fieldError("invalid-field", "queue"),
+  );
   expect(
     await edit("pool-b", { ...shared, queue, confirmedQueueToken: true }),
   ).toMatchObject({ field: "agentToken" });
@@ -3089,8 +3108,8 @@ test.each([401, 403])(
     expect(JSON.stringify(log.mock.calls)).not.toContain(newPool.agentToken);
     expect(f.created).toHaveLength(0);
     expect(
-      f.readRow("SELECT pool_id FROM pools WHERE pool_id = ?", newPool.id),
-    ).toBeNull();
+      f.readColumn("SELECT pool_id FROM pools WHERE pool_id = ?", newPool.id),
+    ).toEqual([]);
   },
 );
 
@@ -3163,10 +3182,9 @@ test("the manager preflights both initial saves and token-only rotations against
   presentedToken = replacement;
   identityQueueId = crypto.randomUUID();
   scopeForbidden = true;
-  expect(await rotate(422)).toMatchObject({
-    error: "agent-token-queue-mismatch",
-    field: "agentToken",
-  });
+  expect(await rotate(422)).toMatchObject(
+    fieldError("agent-token-queue-mismatch", "agentToken"),
+  );
   expect(stored()).toEqual(before);
 
   identityStatus = 403;
@@ -3372,17 +3390,16 @@ test("pool setup discovers authorized provider choices and a pinned image withou
       { revision: 0, additionalRegions },
       status,
     );
-  expect(await save(["ZZ"], 400)).toMatchObject({
-    error: "invalid-field",
-    field: "additionalRegions",
-  });
+  expect(await save(["ZZ"], 400)).toMatchObject(
+    fieldError("invalid-field", "additionalRegions"),
+  );
   expect(
     await user.post(
       "/v1/pools",
       { ...newPool, additionalRegions: ["ZZ"] },
       400,
     ),
-  ).toMatchObject({ error: "invalid-field", field: "additionalRegions" });
+  ).toMatchObject(fieldError("invalid-field", "additionalRegions"));
   // A listed region can be temporarily full. Accept its ID from page two.
   await save(["ny"]);
   expect(
@@ -3390,7 +3407,7 @@ test("pool setup discovers authorized provider choices and a pinned image withou
       "/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0",
       400,
     ),
-  ).toEqual({ error: "invalid-field", field: "registryId" });
+  ).toEqual(fieldError("invalid-field", "registryId"));
 
   const scoped = await fixture({
     grants: "1234:admin:pool-a",
@@ -3434,22 +3451,18 @@ test("only explicit authorized pool creation generates a verified queue token an
       );
     },
   });
-  const generate = {
-    ...newPool,
-    agentToken: undefined,
-    generateAgentToken: true,
-  };
-  await user.post("/v1/pools", generate, 401, {
+  await user.post("/v1/pools", generatedTokenPool, 401, {
     Origin: "https://foreign.example",
   });
   expect(
-    await user.post("/v1/pools", { ...generate, queueKey: "other" }, 409),
-  ).toEqual({
-    error: "queue-key-mismatch",
-    field: "queueKey",
-  });
+    await user.post(
+      "/v1/pools",
+      { ...generatedTokenPool, queueKey: "other" },
+      409,
+    ),
+  ).toEqual(fieldError("queue-key-mismatch", "queueKey"));
   expect(attempts).toBe(0);
-  expect(await user.post("/v1/pools", generate, 201)).toEqual({
+  expect(await user.post("/v1/pools", generatedTokenPool, 201)).toEqual({
     poolId: "pool-c",
     revision: 0,
     scalingPolicy: "missing",
@@ -3464,9 +3477,22 @@ test("only explicit authorized pool creation generates a verified queue token an
   expect(
     await new SecretBox(f.parts.config.secretsKey).open("pool-c", sealed),
   ).toBe(token);
-  await user.post("/v1/pools", generate, 409);
+  await user.post("/v1/pools", generatedTokenPool, 409);
   expect(attempts).toBe(1);
 });
+
+/** Wait for the event, or fail when the request answers without it. */
+const reached = (
+  event: Promise<void>,
+  request: Promise<Response>,
+  failure: string,
+) =>
+  Promise.race([
+    event,
+    request.then(() => {
+      throw new Error(failure);
+    }),
+  ]);
 
 test("shared pool creation claims prevent concurrent token creation and conflicting names", async () => {
   const mintStarted = Promise.withResolvers<void>();
@@ -3523,11 +3549,6 @@ test("shared pool creation claims prevent concurrent token creation and conflict
       ),
       "203.0.113.1",
     );
-  const generate = {
-    ...newPool,
-    agentToken: undefined,
-    generateAgentToken: true,
-  };
   await user.post(
     "/v1/pools",
     { ...newPool, id: "rename-me", namePattern: "unrelated-%02d" },
@@ -3537,16 +3558,11 @@ test("shared pool creation claims prevent concurrent token creation and conflict
     "INSERT INTO pool_creation_claims VALUES (?, 'ci-linux-', 'expired-owner', ?)",
     [newPool.id, f.parts.now!()],
   );
-  const first = f.send("/v1/pools", user.init(generate));
-  await Promise.race([
-    mintStarted.promise,
-    first.then(() => {
-      throw new Error("first request did not mint");
-    }),
-  ]);
+  const first = f.send("/v1/pools", user.init(generatedTokenPool));
+  await reached(mintStarted.promise, first, "first request did not mint");
   try {
     const duplicate = await sendOther("/v1/pools", {
-      ...generate,
+      ...generatedTokenPool,
       namePattern: "other-%02d",
     });
     expect(await duplicate.json()).toEqual({
@@ -3554,7 +3570,7 @@ test("shared pool creation claims prevent concurrent token creation and conflict
     });
     expect(duplicate.status).toBe(409);
     const overlapping = await sendOther("/v1/pools", {
-      ...generate,
+      ...generatedTokenPool,
       id: "other-pool",
       namePattern: "ci-linux-child-%02d",
     });
@@ -3645,34 +3661,22 @@ test.each(["provider response lost", "pool save failed"] as const)(
       };
     }
     const user = await signedIn(f.send);
-    const generate = {
-      ...newPool,
-      agentToken: undefined,
-      generateAgentToken: true,
-    };
-    const first = f.send("/v1/pools", user.init(generate));
+    const first = f.send("/v1/pools", user.init(generatedTokenPool));
     // Let both requests pass the initial checks before the first claim is taken.
-    await Promise.race([
+    await reached(
       firstInventory.promise,
-      first.then(() => {
-        throw new Error("first request skipped inventory");
-      }),
-    ]);
-    const second = f.send("/v1/pools", user.init(generate));
+      first,
+      "first request skipped inventory",
+    );
+    const second = f.send("/v1/pools", user.init(generatedTokenPool));
     try {
-      await Promise.race([
+      await reached(
         competingInventory.promise,
-        second.then(() => {
-          throw new Error("second request skipped inventory");
-        }),
-      ]);
+        second,
+        "second request skipped inventory",
+      );
       proceedToMint.resolve();
-      await Promise.race([
-        mintStarted.promise,
-        first.then(() => {
-          throw new Error("first request did not mint");
-        }),
-      ]);
+      await reached(mintStarted.promise, first, "first request did not mint");
       loseReply.resolve();
       expect(await bodyOf(first, "first request", 503)).toEqual({
         error: "agent-token-creation-unconfirmed",
@@ -3708,16 +3712,11 @@ test("a rejected scope or uncertain provider response leaves the pool unsaved an
       );
     },
   });
-  const generate = {
-    ...newPool,
-    agentToken: undefined,
-    generateAgentToken: true,
-  };
-  expect(await user.post("/v1/pools", generate, 422)).toEqual({
+  expect(await user.post("/v1/pools", generatedTokenPool, 422)).toEqual({
     error: "agent-token-creation-refused",
   });
   status = 201;
-  expect(await user.post("/v1/pools", generate, 503)).toEqual({
+  expect(await user.post("/v1/pools", generatedTokenPool, 503)).toEqual({
     error: "agent-token-creation-unconfirmed",
   });
   expect(attempts).toBe(2);
@@ -3733,22 +3732,20 @@ test("pool creation refuses a pattern that would allocate an existing Bunny app 
   f.parts.bunny.listApps = async () => [
     { id: "manual-app", name: "ci-linux-01", status: "active" },
   ];
-  expect(await user.post("/v1/pools", newPool, 409)).toEqual({
-    error: "name-pattern-app-conflict",
-    field: "namePattern",
-  });
+  expect(await user.post("/v1/pools", newPool, 409)).toEqual(
+    fieldError("name-pattern-app-conflict", "namePattern"),
+  );
   expect(
-    f.readRow("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
-  ).toBeNull();
+    f.readColumn("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
+  ).toEqual([]);
 
   f.parts.bunny.listApps = failing("unavailable");
-  expect(await user.post("/v1/pools", newPool, 503)).toEqual({
-    error: "app-inventory-unavailable",
-    field: "namePattern",
-  });
+  expect(await user.post("/v1/pools", newPool, 503)).toEqual(
+    fieldError("app-inventory-unavailable", "namePattern"),
+  );
   expect(
-    f.readRow("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
-  ).toBeNull();
+    f.readColumn("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
+  ).toEqual([]);
 
   f.parts.bunny.listApps = async () => [
     { id: "unrelated-1", name: "ci-linux-1", status: "active" },
@@ -3775,17 +3772,15 @@ test("pool configuration validates only changed patterns against Bunny app names
   f.parts.bunny.listApps = async () => [
     { id: "other-app", name: "worker-105-test", status: "stopped" },
   ];
-  expect(await edit(revised, 409)).toEqual({
-    error: "name-pattern-app-conflict",
-    field: "namePattern",
-  });
+  expect(await edit(revised, 409)).toEqual(
+    fieldError("name-pattern-app-conflict", "namePattern"),
+  );
   expect(persisted()).toEqual({ pattern: newPool.namePattern, revision: 0 });
 
   f.parts.bunny.listApps = failing("unavailable");
-  expect(await edit(revised, 503)).toEqual({
-    error: "app-inventory-unavailable",
-    field: "namePattern",
-  });
+  expect(await edit(revised, 503)).toEqual(
+    fieldError("app-inventory-unavailable", "namePattern"),
+  );
   expect(persisted()).toEqual({ pattern: newPool.namePattern, revision: 0 });
   await edit({
     revision: 0,
@@ -3843,10 +3838,9 @@ test.each(["create", "rename"] as const)(
     const response = await request;
     expect(response.status).toBe(503);
     expect(first).toBe(response);
-    expect(await response.json()).toEqual({
-      error: "app-inventory-unavailable",
-      field: "namePattern",
-    });
+    expect(await response.json()).toEqual(
+      fieldError("app-inventory-unavailable", "namePattern"),
+    );
     expect(
       f.readRow(
         "SELECT name_pattern AS pattern, revision FROM pools WHERE pool_id = 'pool-c'",
@@ -3887,16 +3881,15 @@ test("an expired pool save cancels Bunny inventory retries", async () => {
       listAppsSettled.resolve();
     }
   };
-  expect(await user.post("/v1/pools", newPool, 503)).toEqual({
-    error: "app-inventory-unavailable",
-    field: "namePattern",
-  });
+  expect(await user.post("/v1/pools", newPool, 503)).toEqual(
+    fieldError("app-inventory-unavailable", "namePattern"),
+  );
   await listAppsSettled.promise;
   expect(attempts).toHaveLength(1);
   expect(attempts[0]!.aborted).toBe(true);
   expect(
-    f.readRow("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
-  ).toBeNull();
+    f.readColumn("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
+  ).toEqual([]);
 });
 
 test("cancelling a pool rename aborts the active inventory fetch", async () => {
@@ -4047,33 +4040,26 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   await user.put("/v1/policies/fleet", fleetLimits(4), 409);
 
   const scale = () =>
-    user.operate(
-      "pool-c",
-      { action: "scale", runners: 1, revision: 1 },
-      "scale-request-1",
-    );
+    user.scale("pool-c", { runners: 1, revision: 1 }, "scale-request-1");
   const { operationId } = await scale();
   // The same key and payload return the original operation, even after the revision moved.
   expect(await scale()).toEqual({ operationId, replayed: true });
-  await user.operate(
+  await user.scale(
     "pool-c",
-    { action: "scale", runners: 2, revision: 1 },
+    { runners: 2, revision: 1 },
     "scale-request-2",
     409,
   );
 
   // Above the pool's operating maximum is refused, not clamped.
   expect(
-    await user.operate(
+    await user.scale(
       "pool-c",
-      { action: "scale", runners: 4, revision: 2 },
+      { runners: 4, revision: 2 },
       "scale-request-3",
       422,
     ),
-  ).toEqual({
-    error: "exceeds-operating-maximum",
-    field: "runners",
-  });
+  ).toEqual(fieldError("exceeds-operating-maximum", "runners"));
   // A pool whose name prefix overlaps another's could plan the same app name.
   expect(
     await user.post(
@@ -4081,10 +4067,7 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
       { ...newPool, id: "pool-d", namePattern: "ci-linux-1%d" },
       409,
     ),
-  ).toEqual({
-    error: "name-pattern-overlaps",
-    field: "namePattern",
-  });
+  ).toEqual(fieldError("name-pattern-overlaps", "namePattern"));
 
   await f.pump.pass();
   expect(f.created).toEqual([
@@ -4098,9 +4081,9 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   });
   // Retirement deletes apps, so it waits until the operator records every pilot check.
   expect(
-    await user.operate(
+    await user.scale(
       "pool-c",
-      { action: "scale", runners: 0, revision: 2 },
+      { runners: 0, revision: 2 },
       "scale-request-4",
       409,
     ),
@@ -4267,7 +4250,7 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
       ),
     ),
   ).toBe(401);
-  expect(f.readRow("SELECT count(*) AS n FROM operations")).toEqual({ n: 0 });
+  expect(f.readColumn("SELECT count(*) FROM operations")).toEqual([0]);
 
   const cleanupRequest = {
     action: "retire-runner",
@@ -4382,20 +4365,22 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
   });
 });
 
+/** What an Admin confirms for the seeded fleet: runner-a in pool-a, none in pool-b. */
+const seededPreview = async () => [
+  {
+    id: "pool-a",
+    revision: 0,
+    runnerDigest: await runnerSetDigest(["runner-a"]),
+  },
+  { id: "pool-b", revision: 0, runnerDigest: await runnerSetDigest([]) },
+];
+
 test("fleet pauses require an installation grant and a current full preview", async () => {
   const { user: restricted } = await seededUser({
     grants: "1234:manager:pool-a",
     writes: true,
   });
-  const empty = await runnerSetDigest([]);
-  const preview = [
-    {
-      id: "pool-a",
-      revision: 0,
-      runnerDigest: await runnerSetDigest(["runner-a"]),
-    },
-    { id: "pool-b", revision: 0, runnerDigest: empty },
-  ];
+  const preview = await seededPreview();
   const path = "/v1/fleet/operations";
   await restricted.post(path, { action: "pause", pools: preview }, 403);
 
@@ -4445,18 +4430,7 @@ test("fleet stop skips archived pools and drains an active pool with no scaling 
     "/v1/fleet/operations",
     {
       action: "stop",
-      pools: [
-        {
-          id: "pool-a",
-          revision: 0,
-          runnerDigest: await runnerSetDigest(["runner-a"]),
-        },
-        {
-          id: "pool-b",
-          revision: 0,
-          runnerDigest: await runnerSetDigest([]),
-        },
-      ],
+      pools: await seededPreview(),
     },
     202,
   );
@@ -4483,37 +4457,20 @@ test("fleet stop skips archived pools and drains an active pool with no scaling 
   await f.pump.stop();
 });
 
-/** Each pool's stop override and why it was set. */
+/** Each pool with its override, when that ends and why it was set. */
 const poolStops = (observe: Database) =>
   observe
     .query(
       "SELECT pool_id, override_kind, override_until, stop_reason FROM pools ORDER BY pool_id",
     )
-    .all();
+    .values();
 
 test("force stop needs an installation Admin, a CSRF token and the retirement checks, and is recorded", async () => {
-  const preview = [
-    {
-      id: "pool-a",
-      revision: 0,
-      runnerDigest: await runnerSetDigest(["runner-a"]),
-    },
-    { id: "pool-b", revision: 0, runnerDigest: await runnerSetDigest([]) },
-  ];
+  const preview = await seededPreview();
   const path = "/v1/fleet/operations";
   const untouched = [
-    {
-      pool_id: "pool-a",
-      override_kind: null,
-      override_until: null,
-      stop_reason: null,
-    },
-    {
-      pool_id: "pool-b",
-      override_kind: null,
-      override_until: null,
-      stop_reason: null,
-    },
+    ["pool-a", null, null, null],
+    ["pool-b", null, null, null],
   ];
 
   // An installation Manager may pause the fleet but not force stop it.
@@ -4564,18 +4521,8 @@ test("force stop needs an installation Admin, a CSRF token and the retirement ch
   ).toEqual({ action: "force-stop", pools: 2 });
   // Every pool stays stopped, with no expiry, and its drain removes runners at once.
   expect(poolStops(f.observe)).toEqual([
-    {
-      pool_id: "pool-a",
-      override_kind: "stop",
-      override_until: null,
-      stop_reason: "fleet-force-stop",
-    },
-    {
-      pool_id: "pool-b",
-      override_kind: "stop",
-      override_until: null,
-      stop_reason: "fleet-force-stop",
-    },
+    ["pool-a", "stop", null, "fleet-force-stop"],
+    ["pool-b", "stop", null, "fleet-force-stop"],
   ]);
   await f.loop.stop();
   await f.loop.pass();
@@ -4732,10 +4679,10 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
   );
   await user.post("/v1/fleet/operations", { action: "stop", pools }, 202);
   expect(
-    f.readRow(
-      "SELECT count(*) AS n FROM pools WHERE override_kind = 'stop' AND override_until IS NULL",
+    f.readColumn(
+      "SELECT count(*) FROM pools WHERE override_kind = 'stop' AND override_until IS NULL",
     ),
-  ).toEqual({ n: 17 });
+  ).toEqual([17]);
   await f.pump.stop();
 });
 
@@ -4913,10 +4860,7 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
       },
       422,
     ),
-  ).toMatchObject({
-    error: "agent-token-queue-key-mismatch",
-    field: "queueKey",
-  });
+  ).toMatchObject(fieldError("agent-token-queue-key-mismatch", "queueKey"));
   // Live runners still hold a queue switch, but no longer any other runner setup change.
   expect(
     await edit(
@@ -5091,8 +5035,8 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
     ),
   ).toEqual({ actor: "1234", token: "00" });
   expect(
-    f.readRow("SELECT phase FROM operations WHERE pool_id = 'pool-c'"),
-  ).toEqual({ phase: "done" });
+    f.readColumn("SELECT phase FROM operations WHERE pool_id = 'pool-c'"),
+  ).toEqual(["done"]);
   expect(await user.get("/v1/fleet")).toMatchObject({
     poolArchiveEnabled: true,
     archivedPools: ["pool-c"],
@@ -5151,10 +5095,7 @@ test("deleting a pool with runners drains them through the Off path, then archiv
       withoutCsrf(user.init({ revision: 0 }, "DELETE")),
     ),
   ).toBe(401);
-  expect(f.readRows("SELECT power_off FROM pools")).toEqual([
-    { power_off: 0 },
-    { power_off: 0 },
-  ]);
+  expect(f.readColumn("SELECT power_off FROM pools")).toEqual([0, 0]);
 
   expect(await user.delete("/v1/pools/pool-a", { revision: 0 }, 202)).toEqual({
     deleting: true,
@@ -5232,18 +5173,10 @@ test("an authorized replay returns its operation even after the pool has grown",
   await user.post("/v1/pools", newPool, 201);
   await user.put("/v1/policies/fleet", fleetLimits(4));
   const toZero = () =>
-    user.operate(
-      "pool-c",
-      { action: "scale", runners: 0, revision: 1 },
-      "scale-to-zero",
-    );
+    user.scale("pool-c", { runners: 0, revision: 1 }, "scale-to-zero");
   const { operationId } = await toZero();
   await f.pump.pass();
-  await user.operate(
-    "pool-c",
-    { action: "scale", runners: 1, revision: 2 },
-    "scale-to-one",
-  );
+  await user.scale("pool-c", { runners: 1, revision: 2 }, "scale-to-one");
   await f.pump.pass();
   expect(f.created).toHaveLength(1);
   // The pool now has a runner, so a new scale-to-zero would be refused, but this is the same request.
@@ -5252,9 +5185,9 @@ test("an authorized replay returns its operation even after the pool has grown",
     replayed: true,
   });
   expect(
-    await user.operate(
+    await user.scale(
       "pool-c",
-      { action: "scale", runners: 2, revision: 3 },
+      { runners: 2, revision: 3 },
       "scale-to-zero",
       409,
     ),
@@ -5271,11 +5204,7 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-1', 'pool-c', 1, 'ci-linux-01', 'app-9', 'd', 'ready', 'k', 1)`);
-  await user.operate(
-    "pool-c",
-    { action: "scale", runners: 0, revision: 1 },
-    "scale-down-1",
-  );
+  await user.scale("pool-c", { runners: 0, revision: 1 }, "scale-down-1");
   // The capacity fence lets one capacity operation run at a time.
   expect(
     await user.operate(
@@ -5312,10 +5241,7 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
       },
       400,
     ),
-  ).toEqual({
-    error: "invalid-field",
-    field: "queueKey",
-  });
+  ).toEqual(fieldError("invalid-field", "queueKey"));
   await f.pump.stop();
 });
 
@@ -5390,16 +5316,14 @@ test("Queue scaling reserves its Buildkite queue across creation, policy edits a
     await create({ ...other, scalingPolicy: queueScaling }, 422),
   ).toMatchObject({ error: "queue-in-use" });
   await create(other, 201);
-  expect(await save(1, queueScaling, 422)).toMatchObject({
-    error: "queue-in-use",
-    field: "mode",
-  });
+  expect(await save(1, queueScaling, 422)).toMatchObject(
+    fieldError("queue-in-use", "mode"),
+  );
   await move(0, crypto.randomUUID());
   await save(1, queueScaling);
-  expect(await move(1, queueId, 422)).toMatchObject({
-    error: "queue-in-use",
-    field: "queueId",
-  });
+  expect(await move(1, queueId, 422)).toMatchObject(
+    fieldError("queue-in-use", "queueId"),
+  );
   expect(
     await create({ ...newPool, id: "pool-e", namePattern: "third-%02d" }, 422),
   ).toMatchObject({ error: "queue-in-use" });
@@ -5447,8 +5371,8 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
     message: "Enter a whole number between 1 and 3.",
   });
   expect(
-    f.readRow("SELECT pool_id FROM pools WHERE pool_id = ?", newPool.id),
-  ).toBeNull();
+    f.readColumn("SELECT pool_id FROM pools WHERE pool_id = ?", newPool.id),
+  ).toEqual([]);
 
   expect(
     await user.post(
@@ -5789,7 +5713,7 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   await put("schedule", { schedule, settingsVersion: stale }, 409);
   expect(
     await editAvailability("schedule", { ...schedule, endMinute: 480 }, 400),
-  ).toMatchObject({ error: "invalid-field", field: "endMinute" });
+  ).toMatchObject(fieldError("invalid-field", "endMinute"));
   expect(
     await editAvailability("schedule", { ...schedule, openingTarget: 4 }, 422),
   ).toEqual({
@@ -5887,10 +5811,8 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
 });
 
 test("the manager surfaces an invalid scaling policy in the fleet, alerts and Activity while allowing it to be replaced", async () => {
-  const events: LoggedEvent[] = [];
-  const { f, user } = await adminFixture({
-    log: (event, detail) => events.push({ event, detail }),
-  });
+  const { events, log } = recordedLog();
+  const { f, user } = await adminFixture({ log });
   await user.post("/v1/pools", newPool, 201);
   await f.loop.pass();
   expect((await user.get("/v1/fleet")).pools).toMatchObject([
@@ -5970,11 +5892,8 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
 
 test("a failed Bunny startup inventory check is logged and visible to installation-wide viewers before any operation", async () => {
   for (const grants of ["1234:admin:*", "1234:read-only:pool-a"]) {
-    const events: LoggedEvent[] = [];
-    const f = await fixture({
-      grants,
-      log: (event, detail) => events.push({ event, detail }),
-    });
+    const { events, log } = recordedLog();
+    const f = await fixture({ grants, log });
     f.parts.bunny.listApps = async () => {
       throw keyForbidden();
     };
@@ -6010,11 +5929,8 @@ test("a failed Bunny startup inventory check is logged and visible to installati
 test.each([false, true])(
   "a successful operation inventory read clears the startup warning (late failure: %s)",
   async (lateFailure) => {
-    const events: LoggedEvent[] = [];
-    const { f, user } = await adminFixture({
-      writes: true,
-      log: (event, detail) => events.push({ event, detail }),
-    });
+    const { events, log } = recordedLog();
+    const { f, user } = await adminFixture({ writes: true, log });
     await user.post("/v1/pools", newPool, 201);
     await user.put("/v1/policies/fleet", fleetLimits(4));
 
@@ -6041,9 +5957,9 @@ test.each([false, true])(
         expect(await alertKinds()).toContain("inventory-startup-failed");
       }
       f.parts.bunny.listApps = inventory;
-      await user.operate(
+      await user.scale(
         "pool-c",
-        { action: "scale", runners: 1, revision: 1 },
+        { runners: 1, revision: 1 },
         "recovered-inventory",
       );
       await f.pump.pass();
@@ -6861,16 +6777,8 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   const other = "b".repeat(43);
   const hash = (value: string) =>
     new Uint8Array(new Bun.CryptoHasher("sha256").update(value).digest());
-  f.observe
-    .query(
-      "UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-a'",
-    )
-    .run(hash(token));
-  f.observe
-    .query(
-      "UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-b'",
-    )
-    .run(hash(other));
+  f.setRunner("runner-a", "telemetry_token_hash = ?", hash(token));
+  f.setRunner("runner-b", "telemetry_token_hash = ?", hash(other));
   for (const [pod, runner, app] of [
     ["pod-1", "runner-a", "app-a"],
     ["pod-b", "runner-b", "app-b"],
@@ -6886,7 +6794,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
     bearer = token,
     host?: string,
   ) =>
-    f.send("/v1/telemetry", {
+    f.statusOf("/v1/telemetry", {
       host,
       method: "POST",
       headers: {
@@ -6920,43 +6828,37 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
       },
     ],
   };
-  expect((await report(sample, {}, "")).status).toBe(401);
-  expect((await report(sample, {}, "c".repeat(43))).status).toBe(401);
-  expect((await report(sample, { Cookie: "session=1" })).status).toBe(400);
+  expect(await report(sample, {}, "")).toBe(401);
+  expect(await report(sample, {}, "c".repeat(43))).toBe(401);
+  expect(await report(sample, { Cookie: "session=1" })).toBe(400);
   // Another runner's pod, or a pod the manager hasn't seen, is refused.
-  expect((await report({ ...sample, pod: "pod-b" })).status).toBe(403);
+  expect(await report({ ...sample, pod: "pod-b" })).toBe(403);
+  expect(await report({ ...sample, pod: "pod-unknown" }, {}, other)).toBe(403);
+  expect(await report("x".repeat(5000))).toBe(413);
   expect(
-    (await report({ ...sample, pod: "pod-unknown" }, {}, other)).status,
-  ).toBe(403);
-  expect((await report("x".repeat(5000))).status).toBe(413);
-  expect(
-    (
-      await report(
-        {
-          ...sample,
-          pod: "pod-b",
-          sample: { leftovers: ["/usr/bin/env FOO=bar"] },
-        },
-        {},
-        other,
-      )
-    ).status,
+    await report(
+      {
+        ...sample,
+        pod: "pod-b",
+        sample: { leftovers: ["/usr/bin/env FOO=bar"] },
+      },
+      {},
+      other,
+    ),
   ).toBe(400);
   expect(
-    (
-      await report(
-        { ...sample, pod: "pod-b", sample: { limitEnforcement: "bogus" } },
-        {},
-        other,
-      )
-    ).status,
+    await report(
+      { ...sample, pod: "pod-b", sample: { limitEnforcement: "bogus" } },
+      {},
+      other,
+    ),
   ).toBe(400);
 
   f.advance(20_000);
-  expect((await report(sample, {}, token, "old.example.org")).status).toBe(204);
+  expect(await report(sample, {}, token, "old.example.org")).toBe(204);
   // A runner resending a finished job doesn't record it twice.
   f.advance(20_000);
-  expect((await report(sample)).status).toBe(204);
+  expect(await report(sample)).toBe(204);
   expect(
     f.readRows(
       "SELECT job_id, pod_id, peak_memory_bytes, disk_growth_bytes FROM job_resources",
@@ -6988,18 +6890,16 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
 
   // Another runner claiming the same job ID gets its own row and can't displace this one.
   expect(
-    (
-      await report(
-        {
-          ...sample,
-          pod: "pod-b",
-          job: null,
-          finished: [{ ...sample.finished[0], peakMemoryBytes: 1 }],
-        },
-        {},
-        other,
-      )
-    ).status,
+    await report(
+      {
+        ...sample,
+        pod: "pod-b",
+        job: null,
+        finished: [{ ...sample.finished[0], peakMemoryBytes: 1 }],
+      },
+      {},
+      other,
+    ),
   ).toBe(204);
   expect(
     f.readRows(
@@ -7013,45 +6913,38 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   f.advance(20_000);
   const second = "1f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
   expect(
-    (
-      await report({
-        ...sample,
-        finished: [
-          { id: second, startedAt: 5, finishedAt: 1 },
-          { id: second, startedAt: 1, finishedAt: 5 },
-        ],
-      })
-    ).status,
+    await report({
+      ...sample,
+      finished: [
+        { id: second, startedAt: 5, finishedAt: 1 },
+        { id: second, startedAt: 1, finishedAt: 5 },
+      ],
+    }),
   ).toBe(204);
   expect(
-    f.readRow(
-      "SELECT count(*) AS n FROM job_resources WHERE job_id = ?",
-      second,
-    ),
-  ).toEqual({ n: 1 });
+    f.readColumn("SELECT count(*) FROM job_resources WHERE job_id = ?", second),
+  ).toEqual([1]);
 
   // A pod Bunny lists for the runner's app, before the history collector has stored it, is taken.
   f.providers.overview = async () => overview("pod-new");
   f.advance(60_000);
   expect(
-    (await report({ ...sample, pod: "pod-new", job: null, finished: [] }))
-      .status,
+    await report({ ...sample, pod: "pod-new", job: null, finished: [] }),
   ).toBe(204);
   // One that Bunny doesn't list for that app is still refused.
   f.advance(20_000);
   expect(
-    (await report({ ...sample, pod: "pod-elsewhere", job: null, finished: [] }))
-      .status,
+    await report({ ...sample, pod: "pod-elsewhere", job: null, finished: [] }),
   ).toBe(403);
 
   // A flood is rate-limited per runner.
   const statuses = [];
-  for (let n = 0; n < 4; n++) statuses.push((await report(sample)).status);
+  for (let n = 0; n < 4; n++) statuses.push(await report(sample));
   expect(statuses).toContain(429);
   // A deleted runner's token stops working.
   f.setRunner("runner-a", "state = 'deleted', deleted_at = 2");
   f.advance(60_000);
-  expect((await report(sample)).status).toBe(401);
+  expect(await report(sample)).toBe(401);
 });
 
 test("a runner can retry a failed pod ownership lookup without waiting for a cached absence", async () => {
@@ -7060,11 +6953,11 @@ test("a runner can retry a failed pod ownership lookup without waiting for a cac
     log: (event, detail) => logs.push([event, detail]),
   });
   const token = "a".repeat(43);
-  f.observe
-    .query(
-      "UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-a'",
-    )
-    .run(new Uint8Array(new Bun.CryptoHasher("sha256").update(token).digest()));
+  f.setRunner(
+    "runner-a",
+    "telemetry_token_hash = ?",
+    new Uint8Array(new Bun.CryptoHasher("sha256").update(token).digest()),
+  );
   let fail = true;
   f.providers.overview = async () => {
     if (fail) throw new ProviderError("unavailable");
@@ -7512,10 +7405,8 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     error: "release-not-pullable",
   });
   expect(
-    f.readRow(
-      "SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-b'",
-    ),
-  ).toEqual({ n: 0 });
+    f.readColumn("SELECT count(*) FROM pool_releases WHERE pool_id = 'pool-b'"),
+  ).toEqual([0]);
   expect(
     f.readRow(
       "SELECT desired_version, image_digest, revision FROM pools WHERE pool_id = 'pool-b'",
@@ -7622,10 +7513,8 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     previous: { version: "0.3.0", digest: digest("c") },
   });
   expect(
-    f.readRow(
-      "SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-a'",
-    ),
-  ).toEqual({ n: 5 });
+    f.readColumn("SELECT count(*) FROM pool_releases WHERE pool_id = 'pool-a'"),
+  ).toEqual([5]);
   const activity = (await user.get("/v1/activity")).activity;
   expect(
     activity
@@ -8155,7 +8044,7 @@ test("pool create and configuration validate runner resources against Bunny's ac
 
   for (const cpuMillis of [0, -1, 0.5, 1_001, "500", null]) {
     expect(await create({ limits: { cpuMillis }, overrides: [] }, 400)).toEqual(
-      { error: "invalid-field", field: "runnerResources.limits.cpuMillis" },
+      fieldError("invalid-field", "runnerResources.limits.cpuMillis"),
     );
   }
   for (const memoryMiB of [0, 0.5, 4_097]) {
@@ -8244,10 +8133,7 @@ test("validation retains a verified app allocation when the Bunny account ceilin
       },
       400,
     ),
-  ).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.cpuMillis",
-  });
+  ).toEqual(fieldError("invalid-field", "runnerResources.limits.cpuMillis"));
 });
 
 test("uses trial bounds until a Bunny ceiling is verified and retains verified bounds when the read fails", async () => {
@@ -8392,10 +8278,9 @@ test("verified account ceilings take precedence over later app allocations, per 
     cpuMillis: 1_000,
     memoryBytes: 32 * 2 ** 30,
   });
-  expect(await edit({ cpuMillis: 2_000 }, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.cpuMillis",
-  });
+  expect(await edit({ cpuMillis: 2_000 }, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.limits.cpuMillis"),
+  );
 
   account = { ...account, maxMemoryBytesPerPod: 4 * 2 ** 30 };
   f.advance(31_000);
@@ -8404,10 +8289,9 @@ test("verified account ceilings take precedence over later app allocations, per 
   f.advance(31_000);
   await fleet();
   expect(await ceiling()).toEqual(minimumPodResourceCeiling);
-  expect(await edit({ memoryMiB: 8_192 }, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.memoryMiB",
-  });
+  expect(await edit({ memoryMiB: 8_192 }, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.limits.memoryMiB"),
+  );
 });
 
 test("resource edits close the grandfather gap and reject over-limit saved limits until lowered within the active pod maximum", async () => {
@@ -8431,10 +8315,9 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
     overrides: [{ slot: 1, cpuMillis: 3_000 }],
   };
-  expect(await edit(keepOverLimit, 0, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.cpuMillis",
-  });
+  expect(await edit(keepOverLimit, 0, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.limits.cpuMillis"),
+  );
 
   // Lowering both pool default and slot override within the active pod maximum (1 vCPU / 4 GiB) succeeds.
   const withinLimit = {
@@ -8450,25 +8333,22 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     ...withinLimit,
     overrides: [{ slot: 2, cpuMillis: 1_001 }],
   };
-  expect(await edit(overOverride, 1, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.overrides.cpuMillis",
-  });
+  expect(await edit(overOverride, 1, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.overrides.cpuMillis"),
+  );
   const overDefault = {
     ...withinLimit,
     limits: { ...withinLimit.limits, cpuMillis: 1_001 },
   };
-  expect(await edit(overDefault, 1, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.cpuMillis",
-  });
+  expect(await edit(overDefault, 1, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.limits.cpuMillis"),
+  );
   expect(await edit(saved, 0, 409)).toEqual({
     error: "revision-conflict",
   });
-  expect(await edit(saved, 1, 400)).toEqual({
-    error: "invalid-field",
-    field: "runnerResources.limits.cpuMillis",
-  });
+  expect(await edit(saved, 1, 400)).toEqual(
+    fieldError("invalid-field", "runnerResources.limits.cpuMillis"),
+  );
 });
 
 test("pool configuration API validates and persists extra containers and persistent volumes against active pod maximum", async () => {
@@ -8496,10 +8376,7 @@ test("pool configuration API validates and persists extra containers and persist
   // Over summed CPU maximum (7 + 2 = 9 > 8 cores) is rejected with exact message.
   await refuses(
     {
-      runnerResources: {
-        limits: { cpuMillis: 7_000, memoryMiB: 16_384 },
-        overrides: [],
-      },
+      runnerResources: resources(7_000, 16_384),
       extraContainers: [
         {
           ...postgres,
@@ -8528,10 +8405,7 @@ test("pool configuration API validates and persists extra containers and persist
   const secretPassword = "pg-super-secret-value-98765";
   const saved = await user.put(config, {
     revision: 0,
-    runnerResources: {
-      limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-      overrides: [],
-    },
+    runnerResources: resources(2_000, 8_192),
     extraContainers: [
       {
         ...postgres,
@@ -8643,19 +8517,13 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
 
   // Existing legacy row still reads cleanly with spawn stripped.
   const cfgBody = await user.get("/v1/pools/pool-b/configuration");
-  expect(cfgBody.configuration.runnerResources).toEqual({
-    limits: { cpuMillis: 500, memoryMiB: 1_024 },
-    overrides: [],
-  });
+  expect(cfgBody.configuration.runnerResources).toEqual(resources(500, 1_024));
 
   // PUT rejects top-level spawn > 1, runnerResources.limits.spawn > 1, and extra container BUILDKITE_AGENT_SPAWN="2".
   await refuses(
     {
       spawn: 2,
-      runnerResources: {
-        limits: { cpuMillis: 500, memoryMiB: 1_024 },
-        overrides: [],
-      },
+      runnerResources: resources(500, 1_024),
     },
     "spawn",
   );
@@ -8715,10 +8583,7 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
       },
       400,
     ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "spawnCount",
-  });
+  ).toMatchObject(fieldError("invalid-field", "spawnCount"));
 });
 
 test("unknown Bunny account limits use the same trial ceiling fallback across Fleet, Alerts, Save, and Engine", async () => {
@@ -8730,10 +8595,7 @@ test("unknown Bunny account limits use the same trial ceiling fallback across Fl
   f.setPool(
     "pool-b",
     "runner_resources_json = ?",
-    JSON.stringify({
-      limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-      overrides: [],
-    }),
+    JSON.stringify(resources(2_000, 8_192)),
   );
   // Configuration, Fleet, and Alerts all agree on minimumPodResourceCeiling (1 vCPU / 4 GiB) and immediately flag pool-b BEFORE any scale-up.
   const cfg = await user.get("/v1/pools/pool-b/configuration");
@@ -8940,11 +8802,8 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
 });
 
 test("Bunny scope checks isolate keys and refresh every time, but warn only on changes or recurrence", async () => {
-  const events: LoggedEvent[] = [];
-  const f = await fixture({
-    grants: "1234:admin:*",
-    log: (event, detail) => events.push({ event, detail }),
-  });
+  const { events, log } = recordedLog();
+  const f = await fixture({ grants: "1234:admin:*", log });
   f.parts.config.bunnyZones = {
     dns: { accessKey: "fixture-dns", zoneId: "1" },
     pull: { accessKey: "fixture-pull", zoneId: "2" },
@@ -9055,30 +8914,36 @@ test("Bunny scope checks isolate keys and refresh every time, but warn only on c
   expect(JSON.stringify([all, events])).not.toContain("fixture-");
 });
 
-test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
-  const events: LoggedEvent[] = [];
-  const f = await fixture({
-    grants: "1234:admin:*",
-    log: (event, detail) => events.push({ event, detail }),
-  });
-  let statsForbidden = true;
-  f.parts.bunny.listApps = async () => [
-    { id: "app-1", name: "ci-01", status: "active" },
-  ];
-  f.parts.bunny.getApp = async (appId) => ({
-    id: appId,
-    name: "ci-01",
-    status: "active",
-    containers: [],
-  });
-  f.parts.bunny.getCharts = async () => {
-    if (statsForbidden) throw keyForbidden();
+type FixtureBunny = Fixture["parts"]["bunny"];
+
+function bunnyWithOneApp(bunny: FixtureBunny) {
+  const app = { name: "ci-01", status: "active" };
+  bunny.listApps = async () => [{ id: "app-1", ...app }];
+  bunny.getApp = async (id) => ({ id, ...app, containers: [] });
+}
+
+/** Bunny's statistics answer only while the key has the Statistics permission. */
+function statisticsAccess(
+  bunny: FixtureBunny,
+  permitted: () => boolean,
+  monthlyCost = 1,
+) {
+  bunny.getCharts = async () => {
+    if (!permitted()) throw keyForbidden();
     return emptyCharts;
   };
-  f.parts.bunny.getSummary = async () => {
-    if (statsForbidden) throw keyForbidden();
-    return { monthlyCost: 1.25 };
+  bunny.getSummary = async () => {
+    if (!permitted()) throw keyForbidden();
+    return { monthlyCost };
   };
+}
+
+test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
+  const { events, log } = recordedLog();
+  const f = await fixture({ grants: "1234:admin:*", log });
+  let statsForbidden = true;
+  bunnyWithOneApp(f.parts.bunny);
+  statisticsAccess(f.parts.bunny, () => !statsForbidden, 1.25);
 
   await f.checkInventoryAtStartup();
   expect(events).toContainEqual({
@@ -9140,30 +9005,14 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
 
   // Single-pool viewer does not see fleet-only permission alerts and gets 403 on installation fleet policy.
   const poolViewer = await fixture({ grants: "1234:read-only:pool-a" });
-  poolViewer.parts.bunny.listApps = async () => [
-    { id: "app-1", name: "ci-01", status: "active" },
-  ];
-  poolViewer.parts.bunny.getApp = async (appId) => ({
-    id: appId,
-    name: "ci-01",
-    status: "active",
-    containers: [],
-  });
-  poolViewer.parts.bunny.getCharts = async () => {
-    throw keyForbidden();
-  };
-  poolViewer.parts.bunny.getSummary = async () => {
-    throw keyForbidden();
-  };
+  bunnyWithOneApp(poolViewer.parts.bunny);
+  statisticsAccess(poolViewer.parts.bunny, () => false);
   await poolViewer.checkInventoryAtStartup();
   await poolViewer.lease.step();
   const poolUser = await signedInReader(poolViewer.send);
-  const poolAlerts = await poolUser.get("/v1/alerts");
-  expect(
-    poolAlerts.alerts.some(
-      (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
-    ),
-  ).toBe(false);
+  expect(await poolUser.alertKinds()).not.toContain(
+    "bunny-statistics-permission-missing",
+  );
   await poolUser.get("/v1/policies/fleet", 403);
 
   // After rotating the Bunny key, clicking Re-check permissions updates Settings health and resolves the alert.
@@ -9195,11 +9044,8 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
 });
 
 test("zero-app startup skips per-app probes, live 403 collection raises the specific Statistics alert (keeping transient errors), and live 200 clears it", async () => {
-  const events: LoggedEvent[] = [];
-  const f = await fixture({
-    grants: "1234:admin:*",
-    log: (event, detail) => events.push({ event, detail }),
-  });
+  const { events, log } = recordedLog();
+  const f = await fixture({ grants: "1234:admin:*", log });
   f.parts.bunny.listApps = async () => [];
   await f.checkInventoryAtStartup();
   await f.lease.step();
@@ -9217,12 +9063,9 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
       { id: "getSummary", status: "skipped" },
     ],
   });
-  const initialAlerts = await user.get("/v1/alerts");
-  expect(
-    initialAlerts.alerts.some(
-      (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
-    ),
-  ).toBe(false);
+  expect(await user.alertKinds()).not.toContain(
+    "bunny-statistics-permission-missing",
+  );
 
   // Seed two pools: pool-a hits 403 forbidden on charts/summary, pool-b hits 503 unavailable on charts.
   seed(f.observe);
@@ -9280,14 +9123,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
   forbiddenA = false;
   const f2 = await readerFixture({ grants: "1234:admin:*" });
   let statsBlocked = true;
-  f2.parts.bunny.getCharts = async () => {
-    if (statsBlocked) throw keyForbidden();
-    return emptyCharts;
-  };
-  f2.parts.bunny.getSummary = async () => {
-    if (statsBlocked) throw keyForbidden();
-    return { monthlyCost: 1.0 };
-  };
+  statisticsAccess(f2.parts.bunny, () => !statsBlocked);
   await f2.loop.pass();
   // Wait for background metrics/cost jobs to settle without permanently stopping the loop.
   await Bun.sleep(20);
@@ -9300,12 +9136,9 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
   expect(
     (await f2.get("/v1/policies/fleet")).bunnyPermissions.missingPermissions,
   ).toEqual([]);
-  const recoveredAlerts = await f2.get("/v1/alerts");
-  expect(
-    recoveredAlerts.alerts.some(
-      (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
-    ),
-  ).toBe(false);
+  expect(await f2.alertKinds()).not.toContain(
+    "bunny-statistics-permission-missing",
+  );
 });
 
 test("manager wires sliding session timeouts and rejects invalid session env vars with exit 64", async () => {
@@ -9332,42 +9165,27 @@ test("manager wires sliding session timeouts and rejects invalid session env var
       "203.0.113.1",
     );
   const user = await signedInReader(send);
+  const refreshedCookie = async () => {
+    const response = await send("/v1/session", { headers: user.headers });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    return response.headers
+      .getSetCookie()
+      .find((c) => c.startsWith("__Host-bk-bunny-session="));
+  };
 
   // Advance 5400s (> 1h throttle, < 7200s idle): /v1/fleet slides the DB session, then /v1/session refreshes the cookie.
   f.advance(5_400_000);
   await user.get("/v1/fleet");
-  const refreshed = await send("/v1/session", { headers: user.headers });
-  expect(refreshed.status).toBe(200);
-  expect(refreshed.headers.get("Cache-Control")).toBe("private, no-store");
-  expect(
-    refreshed.headers
-      .getSetCookie()
-      .find((c) => c.startsWith("__Host-bk-bunny-session=")),
-  ).toContain("Max-Age=7200");
+  expect(await refreshedCookie()).toContain("Max-Age=7200");
 
   // Past the initial 7200s idle window (now at 9000s, right at the 1h throttle boundary), the slid session is still valid.
   f.advance(3_600_000);
-  const atThrottle = await send("/v1/session", {
-    headers: user.headers,
-  });
-  expect(atThrottle.status).toBe(200);
-  expect(
-    atThrottle.headers
-      .getSetCookie()
-      .find((c) => c.startsWith("__Host-bk-bunny-session=")),
-  ).toContain("Max-Age=3600");
+  expect(await refreshedCookie()).toContain("Max-Age=3600");
 
   // One second past the 1h throttle boundary (now at 9001s), the session slides up to the 14400s absolute cap.
   f.advance(1_000);
-  const pastInitialIdle = await send("/v1/session", {
-    headers: user.headers,
-  });
-  expect(pastInitialIdle.status).toBe(200);
-  expect(
-    pastInitialIdle.headers
-      .getSetCookie()
-      .find((c) => c.startsWith("__Host-bk-bunny-session=")),
-  ).toContain("Max-Age=5399");
+  expect(await refreshedCookie()).toContain("Max-Age=5399");
 
   // At the 14400s absolute lifetime cap, the session expires even with activity.
   f.advance(5_399_000);
@@ -9409,11 +9227,8 @@ test("manager wires sliding session timeouts and rejects invalid session env var
 });
 
 test("GET /v1/fleet combines pools, control facts, capacity, and archived pools into one runBatch round trip and emits Server-Timing + fleet-request log", async () => {
-  const logged: LoggedEvent[] = [];
-  const f = await readerFixture({
-    grants: "1234:admin:*",
-    log: (event, detail) => logged.push({ event, detail }),
-  });
+  const { events: logged, log } = recordedLog();
+  const f = await readerFixture({ grants: "1234:admin:*", log });
   let batchCalls = 0;
   let listPoolsCalls = 0;
   const origRunBatch = f.parts.store.runBatch;
@@ -9451,12 +9266,8 @@ test("GET /v1/fleet combines pools, control facts, capacity, and archived pools 
 
 test("stalled Buildkite or Bunny reads serve last-good stale snapshot with age and deduplicate background refresh per queue", async () => {
   const f = await readerFixture({ grants: "1234:read-only:*" });
-  const getFleet = () => f.send("/v1/fleet", { headers: f.headers });
-
   // 1. First read populates the last-good observation per pool and queue.
-  const first = await getFleet();
-  expect(first.status).toBe(200);
-  const firstBody = await first.json();
+  const firstBody = await f.fleet();
   expect(firstBody.pools[0].status).toBe("observed");
   expect(firstBody.pools[0].observationStale).toBeUndefined();
   const initialObservedAt = firstBody.pools[0].lastObservedAt;
@@ -9472,11 +9283,8 @@ test("stalled Buildkite or Bunny reads serve last-good stale snapshot with age a
   f.providers.overview = () => stalledOverview.promise;
 
   const t0 = performance.now();
-  const [staleA, staleB] = await Promise.all([getFleet(), getFleet()]);
+  const [staleBody] = await Promise.all([f.fleet(), f.fleet()]);
   expect(performance.now() - t0).toBeLessThan(1_000);
-  expect(staleA.status).toBe(200);
-  expect(staleB.status).toBe(200);
-  const staleBody = await staleA.json();
   expect(staleBody.pools[0].status).toBe("observed");
   expect(staleBody.pools[0].observationStale).toEqual({
     observedAt: initialObservedAt,
@@ -9528,11 +9336,8 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
 });
 
 test("isolates period job count query failures so GET /v1/fleet still succeeds with jobsRun null", async () => {
-  const logged: LoggedEvent[] = [];
-  const f = await readerFixture({
-    grants: "1234:admin:*",
-    log: (event, detail) => logged.push({ event, detail }),
-  });
+  const { events: logged, log } = recordedLog();
+  const f = await readerFixture({ grants: "1234:admin:*", log });
   const origRunBatch = f.parts.store.runBatch;
   f.parts.store.runBatch = (statements) => {
     if (statements.some((s) => s.sql.includes("FROM analytics_jobs"))) {
@@ -9553,11 +9358,11 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
 });
 
 test("remote builder validates endpoints and credential keys, seals at rest, preserves on edit, clears cleanly, and injects env into createRunnerApp", async () => {
-  const logged: LoggedEvent[] = [];
+  const { events: logged, log } = recordedLog();
   const f = await fixture({
     grants: "1234:admin:*",
     writes: true,
-    log: (event, detail) => logged.push({ event, detail }),
+    log,
     setupFetch: async (url) => {
       if (url.pathname.endsWith("/mc/limits")) {
         return largePodLimits();
@@ -9565,15 +9370,6 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
       return Response.json({}, { status: 404 });
     },
   });
-  const capturedCreateRequests: Array<
-    Parameters<typeof f.parts.bunnyWrite.createRunnerApp>[0]
-  > = [];
-  const origCreate = f.parts.bunnyWrite.createRunnerApp;
-  f.parts.bunnyWrite.createRunnerApp = async (request) => {
-    capturedCreateRequests.push(request);
-    return origCreate(request);
-  };
-
   await f.lease.step();
   seed(f.observe);
   // Seed valid encrypted agent token, pinned image, non-overlapping name pattern, and capacity policies so pool-b can scale up via pump.
@@ -9599,28 +9395,17 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   const config = "/v1/pools/pool-b/configuration";
 
   // Reject malformed endpoints, embedded credentials, control chars, shell metachars, and disallowed env keys with 400 invalid-remote-builder.
+  const buildkitHost = "tls://buildkit.internal:1234";
   for (const badPayload of [
     { buildkitHost: "tcp://user:pass@buildkit.internal:1234" },
     { dockerHost: "   " },
     { buildkitHost: "unix:///var/run/docker.sock" },
     { buildkitHost: "tls://buildkit.internal:1234\nFOO=bar" },
     { buildkitHost: "tls://buildkit.internal:1234;whoami" },
-    {
-      buildkitHost: "tls://buildkit.internal:1234",
-      credentials: { BUILDKITE_AGENT_TOKEN: "override" },
-    },
-    {
-      buildkitHost: "tls://buildkit.internal:1234",
-      credentials: { PATH: "/tmp/evil" },
-    },
-    {
-      buildkitHost: "tls://buildkit.internal:1234",
-      credentials: { LD_PRELOAD: "/tmp/evil.so" },
-    },
-    {
-      buildkitHost: "tls://buildkit.internal:1234",
-      credentials: { DOCKER_HOST: "tcp://evil:2375" },
-    },
+    { buildkitHost, credentials: { BUILDKITE_AGENT_TOKEN: "override" } },
+    { buildkitHost, credentials: { PATH: "/tmp/evil" } },
+    { buildkitHost, credentials: { LD_PRELOAD: "/tmp/evil.so" } },
+    { buildkitHost, credentials: { DOCKER_HOST: "tcp://evil:2375" } },
     { credentials: { BUILDKIT_AUTH_TOKEN: "no-endpoint" } },
   ]) {
     const res = await f.send(
@@ -9689,9 +9474,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     expect(row.json).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
     expect(row.json).not.toContain("v1:");
   }
-  const getConfigText = await (
-    await f.send(config, { headers: user.headers })
-  ).text();
+  const getConfigText = JSON.stringify(await user.get(config));
   expect(getConfigText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
   expect(getConfigText).not.toContain("v1:");
   const fleetText = JSON.stringify(await user.get("/v1/fleet"));
@@ -9735,19 +9518,15 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   expect(editText).not.toContain("BUILDKIT-CLIENT-CERT-ROTATED");
 
   // Scale pool-b to 1 runner via manager API + pump and confirm createRunnerApp receives DOCKER_HOST, BUILDKIT_HOST, and decrypted credentials.
-  const scaleRes = await f.send("/v1/pools/pool-b/operations", {
-    ...user.init({ action: "scale", runners: 1, revision: 3 }, "POST"),
-    headers: {
-      ...user.init({ action: "scale", runners: 1, revision: 3 }, "POST")
-        .headers,
-      "Idempotency-Key": "remote-builder-scale-0001",
-    },
-  });
-  expect(scaleRes.status).toBe(202);
+  await user.scale(
+    "pool-b",
+    { runners: 1, revision: 3 },
+    "remote-builder-scale-0001",
+  );
   await f.pump.pass();
   f.pump.stop();
-  expect(capturedCreateRequests).toHaveLength(1);
-  expect(capturedCreateRequests[0]!.environment).toMatchObject({
+  expect(f.createdRequests).toHaveLength(1);
+  expect(f.createdRequests[0]!.environment).toMatchObject({
     DOCKER_HOST: "tcp://docker-builder-v2.internal:2376",
     BUILDKIT_HOST: "tls://buildkit-v2.internal:1234",
     BUILDKIT_TLS_KEY: secretKey,
@@ -9947,10 +9726,9 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
       },
       400,
     ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "runnerResources.maxRunnersPerPod",
-  });
+  ).toMatchObject(
+    fieldError("invalid-field", "runnerResources.maxRunnersPerPod"),
+  );
 
   // Updating maxRunnersPerPod persists cleanly.
   expect(
@@ -9995,23 +9773,10 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
 });
 
 test("createManager wires live readPodPackingLimits into ControlLoop and OperationPump for end-to-end packed provisioning", async () => {
-  const createdRequests: Array<
-    Parameters<
-      import("../../../packages/providers/bunny.ts").BunnyWriteClient["createRunnerApp"]
-    >[0]
-  > = [];
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     setupFetch: async () => largePodLimits(),
   });
-  const origCreate = f.parts.bunnyWrite.createRunnerApp;
-  f.parts.bunnyWrite.createRunnerApp = async (request) => {
-    createdRequests.push(request);
-    return origCreate(request);
-  };
-  await f.lease.step();
-  const user = await signedIn(f.send);
 
   // Fleet allows 20 runners across 10 apps; pool requests 10 Standard runners (2 vCPU / 8 GiB) with Fixed=10.
   await user.put("/v1/policies/fleet", fleetLimits(20));
@@ -10022,10 +9787,7 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
       id: "pool-packed",
       namePattern: "packed-%02d",
       adminCeiling: 10,
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-      },
+      runnerResources: resources(2_000, 8_192),
       scalingPolicy: fixedScaling(10, 0),
       // An older dashboard may still send this. The manager ignores it.
       imageVariant: "rust",
@@ -10054,8 +9816,8 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
   // Operation pump executes the first packed create -> sends runnerContainers: 3, replicas: 3 to Bunny!
   await f.pump.pass();
   await f.pump.stop();
-  expect(createdRequests).toHaveLength(1);
-  expect(createdRequests[0]).toMatchObject({
+  expect(f.createdRequests).toHaveLength(1);
+  expect(f.createdRequests[0]).toMatchObject({
     image: newPool.image,
     name: "packed-01",
     runnerContainers: 3,
@@ -10229,9 +9991,7 @@ test("GitHub runner authorization does not survive pool archive or app reassignm
     "UPDATE runners SET app_id = 'another'",
   ]) {
     const f = await seededFixture();
-    f.observe
-      .run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL,
-      queue_id = NULL, queue_key = NULL, encrypted_agent_token = NULL`);
+    f.observe.run(`UPDATE pools SET ${githubRoute}`);
     const { hash } = mintRunnerToken();
     const proof = { runnerId: "runner-a", appId: "app-a", hash };
     await f.store.runBatch([issueRunnerCredential(proof.runnerId, hash)]);
@@ -10257,6 +10017,19 @@ test("GitHub runner authorization does not survive pool archive or app reassignm
   }
 });
 
+/** Renew runner-a's credential through an HTTPS proxy. */
+const renewRunner = (f: Fixture, token: string, peer?: string) =>
+  f.send("/v1/runner/renew", {
+    method: "POST",
+    peer,
+    headers: {
+      Authorization: "Bearer " + token,
+      "X-Forwarded-Proto": "https",
+      "X-MagicKites-Runner-Id": "runner-a",
+      "X-MagicKites-App-Id": "app-a",
+    },
+  });
+
 test("repeated rejected supervisor requests at a shared proxy do not consume a different runner's renewal", async () => {
   const f = await seededFixture(
     { runnerHttpsProxyIps: ["203.0.113.1"] },
@@ -10264,21 +10037,11 @@ test("repeated rejected supervisor requests at a shared proxy do not consume a d
   );
   const first = mintRunnerToken();
   await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
-  const renew = (token: string) =>
-    f.send("/v1/runner/renew", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + token,
-        "X-Forwarded-Proto": "https",
-        "X-MagicKites-Runner-Id": "runner-a",
-        "X-MagicKites-App-Id": "app-a",
-      },
-    });
+  const renew = async (token: string) => (await renewRunner(f, token)).status;
   const unknown = mintRunnerToken();
-  for (let n = 0; n < 30; n++)
-    expect((await renew(unknown.token)).status).toBe(401);
-  expect((await renew(unknown.token)).status).toBe(429);
-  expect((await renew(first.token)).status).toBe(200);
+  for (let n = 0; n < 30; n++) expect(await renew(unknown.token)).toBe(401);
+  expect(await renew(unknown.token)).toBe(429);
+  expect(await renew(first.token)).toBe(200);
 });
 
 test("supervisor lookup failures share a peer budget while known runners still renew and revalidate", async () => {
@@ -10287,16 +10050,7 @@ test("supervisor lookup failures share a peer budget while known runners still r
   const first = mintRunnerToken();
   await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
   const renew = (token: string, peer = peers[0]!) =>
-    f.send("/v1/runner/renew", {
-      method: "POST",
-      peer,
-      headers: {
-        Authorization: "Bearer " + token,
-        "X-Forwarded-Proto": "https",
-        "X-MagicKites-Runner-Id": "runner-a",
-        "X-MagicKites-App-Id": "app-a",
-      },
-    });
+    renewRunner(f, token, peer);
   const current = await renew(first.token);
   expect(current.status).toBe(200);
   const unknown = [mintRunnerToken(), mintRunnerToken()];
@@ -10438,8 +10192,9 @@ test("GitHub App settings discover selected repositories, isolate token permissi
     );
     return data;
   };
-  const event = async (
+  const deliver = async (
     action: string,
+    status = 204,
     name = "installation",
     secret = config.webhookSecret,
     host?: string,
@@ -10461,8 +10216,12 @@ test("GitHub App settings discover selected repositories, isolate token permissi
       },
     });
     await f.githubApp.processPending();
-    return response;
+    expect(response.status).toBe(status);
   };
+  const enabled = async () =>
+    (await editor.get(appSettings)).repositories.map(
+      (row: { enabled: number }) => row.enabled,
+    );
   expect(await editor.get(appSettings)).toMatchObject({
     revision: 0,
     configured: false,
@@ -10522,58 +10281,45 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   failInventory = true;
   await change({ action: "refresh" }, 503);
   expect((await editor.get(appSettings)).repositories[1].enabled).toBe(1);
-  expect((await event("suspend", "installation", "other")).status).toBe(401);
-  expect(
-    (
-      await event(
-        "suspend",
-        "installation",
-        config.webhookSecret,
-        "old.example.test",
-      )
-    ).status,
-  ).toBe(421);
-  expect((await event("suspend")).status).toBe(204);
+  await deliver("suspend", 401, "installation", "other");
+  await deliver(
+    "suspend",
+    421,
+    "installation",
+    config.webhookSecret,
+    "old.example.test",
+  );
+  await deliver("suspend");
   expect((await editor.get(appSettings)).repositories[1].enabled).toBe(0);
   await expect(token(2, "org-jit")).rejects.toThrow();
   await change({ action: "repository", id: 2, enabled: true }, 409);
   failInventory = false;
-  expect((await event("unsuspend")).status).toBe(204);
+  await deliver("unsuspend");
   expect((await editor.get(appSettings)).repositories[1].enabled).toBe(0);
   await enable(2);
-  expect((await event("removed", "installation_repositories")).status).toBe(
-    204,
-  );
+  await deliver("removed", 204, "installation_repositories");
   expect(
     (await editor.get(appSettings)).repositories.map(
       (row: { id: number }) => row.id,
     ),
   ).toEqual([1, 3]);
-  expect((await event("added", "installation_repositories")).status).toBe(204);
+  await deliver("added", 204, "installation_repositories");
   expect((await editor.get(appSettings)).repositories[1].enabled).toBe(0);
   await enable(2);
   expect((await change({ action: "refresh" })).repositories[1].enabled).toBe(1);
   removed = [];
   failInventory = true;
-  expect((await event("removed", "installation_repositories")).status).toBe(
-    204,
-  );
+  await deliver("removed", 204, "installation_repositories");
   await expect(token(2, "jobs")).rejects.toThrow();
   expect((await editor.get(appSettings)).repositories).toHaveLength(1);
   // A specific removal cannot cancel the pending discovery of other selected repositories.
   removed = [{ id: 4 }];
-  expect((await event("removed", "installation_repositories")).status).toBe(
-    204,
-  );
+  await deliver("removed", 204, "installation_repositories");
   removed = [];
   failInventory = false;
   f.advance(60_000);
   await createManager(f.parts).githubApp.processPending();
-  expect(
-    (await editor.get(appSettings)).repositories.map(
-      (row: { enabled: number }) => row.enabled,
-    ),
-  ).toEqual([1, 0, 0]);
+  expect(await enabled()).toEqual([1, 0, 0]);
   // An administrator updates another installation after signature verification but before revocation.
   const runBatch = f.store.runBatch.bind(f.store);
   f.store.runBatch = async (statements) => {
@@ -10585,14 +10331,8 @@ test("GitHub App settings discover selected repositories, isolate token permissi
     }
     return runBatch(statements);
   };
-  expect((await event("removed", "installation_repositories")).status).toBe(
-    204,
-  );
-  expect(
-    (await editor.get(appSettings)).repositories.map(
-      (row: { enabled: number }) => row.enabled,
-    ),
-  ).toEqual([0, 0, 0]);
+  await deliver("removed", 204, "installation_repositories");
+  expect(await enabled()).toEqual([0, 0, 0]);
 
   // Selection changes commute with inventory updates, even on the installation being refreshed.
   let discoveries = 0;
@@ -10602,32 +10342,22 @@ test("GitHub App settings discover selected repositories, isolate token permissi
       await enable(3);
     }
   };
-  expect((await event("added", "installation_repositories")).status).toBe(204);
+  await deliver("added", 204, "installation_repositories");
   expect(discoveries).toBe(1);
-  expect(
-    (await editor.get(appSettings)).repositories.map(
-      (row: { enabled: number }) => row.enabled,
-    ),
-  ).toEqual([1, 0, 1]);
+  expect(await enabled()).toEqual([1, 0, 1]);
 
   // Actual membership writes invalidate the snapshot, including a second change during rediscovery.
   discoveries = 0;
   duringDiscovery = async () => {
     if (++discoveries <= 2) await change({ action: "refresh" });
   };
-  expect((await event("removed", "installation_repositories")).status).toBe(
-    204,
-  );
+  await deliver("removed", 204, "installation_repositories");
   expect(discoveries).toBe(3);
-  expect(
-    (await editor.get(appSettings)).repositories.map(
-      (row: { enabled: number }) => row.enabled,
-    ),
-  ).toEqual([1, 0, 0]);
+  expect(await enabled()).toEqual([1, 0, 0]);
   duringDiscovery = undefined;
   await enable(2);
   mutateDuringRequest = async () => {
-    expect((await event("deleted")).status).toBe(204);
+    await deliver("deleted");
   };
   await expect(token(2, "jobs")).rejects.toThrow();
   expect((await editor.get(appSettings)).repositories).toEqual([
@@ -10643,7 +10373,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
         .enabled,
     ).toBe(0);
   };
-  expect((await event("created")).status).toBe(204);
+  await deliver("created");
   expect(
     f.readRows(
       "SELECT delivery_id FROM github_webhook_deliveries WHERE refresh_at IS NOT NULL",
@@ -10664,6 +10394,10 @@ test("GitHub App settings discover selected repositories, isolate token permissi
     /PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/,
   );
 });
+
+/** GitHub's answer for the second attempt of workflow run 456. */
+const runAttempt = (fields: object) =>
+  Response.json({ id: 456, run_attempt: 2, ...fields });
 
 const proxySecret = Buffer.alloc(32, 42).toString("base64url");
 
@@ -10791,10 +10525,7 @@ test("a GitHub-only manager rejects token and queue edits on a stored Buildkite 
         { revision: 0, agentToken, queue, confirmedQueueToken: true },
         409,
       ),
-    ).toMatchObject({
-      error: "buildkite-not-configured",
-      field: "routingBackend",
-    });
+    ).toMatchObject(fieldError("buildkite-not-configured", "routingBackend"));
   }
 });
 
@@ -10804,12 +10535,7 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     async (url, init) => {
       if (url.endsWith("/access_tokens")) return pollToken();
       if (url.endsWith("/runs/456/attempts/2"))
-        return Response.json({
-          id: 456,
-          run_attempt: 2,
-          event: "push",
-          actor: { login: "dev" },
-        });
+        return runAttempt({ event: "push", actor: { login: "dev" } });
       if (url.endsWith("/collaborators/dev"))
         return new Response(null, { status: 204 });
       if (url.endsWith("/generate-jitconfig")) {
@@ -11023,11 +10749,11 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
   await advanceMinutes(0.5);
   expect(replacements()).toEqual([]);
   expect(
-    f.readRow(
+    f.readColumn(
       "SELECT released FROM runner_claims WHERE claim_id = ?",
       order.claimId,
     ),
-  ).toEqual({ released: 0 });
+  ).toEqual([0]);
 
   // A late renewal during provider observation must not undo recovery
   // after the manager has released the still-matched claim.
@@ -11111,8 +10837,8 @@ test("GitHub webhook admission enforces the event list, size, delivery ID and se
   f.advance(7 * 86_400_000);
   await f.post("ping", {}, "new");
   expect(
-    f.readRows("SELECT delivery_id FROM github_webhook_deliveries"),
-  ).toEqual([{ delivery_id: "new" }]);
+    f.readColumn("SELECT delivery_id FROM github_webhook_deliveries"),
+  ).toEqual(["new"]);
 });
 
 /** The labels of a job that the seeded shared pool runs. */
@@ -11153,9 +10879,7 @@ test("GitHub webhook acknowledges a durable job before run discovery, dedupes an
       "Bearer read-jobs",
     );
     await release.promise;
-    return Response.json({
-      id: 456,
-      run_attempt: 2,
+    return runAttempt({
       event: "issue_comment",
       actor: { login: "author" },
       triggering_actor: { login: "rerunner" },
@@ -11216,8 +10940,8 @@ test("GitHub webhook acknowledges a durable job before run discovery, dedupes an
     }),
   ]);
   expect(
-    f.readRow("SELECT COUNT(*) AS n FROM github_webhook_deliveries"),
-  ).toEqual({ n: 6 });
+    f.readColumn("SELECT COUNT(*) FROM github_webhook_deliveries"),
+  ).toEqual([6]);
   // Another job for this exact attempt can reuse run metadata without another GitHub call.
   expect((await send("queued", "sibling", { id: 124 })).status).toBe(204);
   await f.githubApp.processPending();
@@ -11332,10 +11056,10 @@ test("GitHub webhook backs off both queues, protects pending receipts and stops 
   f.advance(8 * 86_400_000);
   await f.post("ping", {}, "prune");
   expect(
-    f.readRows(
+    f.readColumn(
       "SELECT delivery_id FROM github_webhook_deliveries ORDER BY delivery_id",
     ),
-  ).toEqual([{ delivery_id: "pending" }, { delivery_id: "prune" }]);
+  ).toEqual(["pending", "prune"]);
   const replacement = createManager(f.parts);
   for (let attempt = 3; attempt <= 8; attempt++) {
     await replacement.githubApp.processPending();
@@ -11397,18 +11121,18 @@ test("GitHub webhook preserves a forwarded revocation on redelivery and reports 
     );
     await entered.promise;
     expect((await revoke("")).status).toBe(400);
-    expect(f.readRow("SELECT enabled FROM github_repositories")).toEqual({
-      enabled: 1,
-    });
+    expect(f.readColumn("SELECT enabled FROM github_repositories")).toEqual([
+      1,
+    ]);
     expect((await revoke("preserved")).status).toBe(204);
     const revision = f.readRow("SELECT revision FROM github_app_config");
     expect((await revoke("preserved")).status).toBe(204);
     expect(f.readRow("SELECT revision FROM github_app_config")).toEqual(
       revision,
     );
-    expect(f.readRow("SELECT enabled FROM github_repositories")).toEqual({
-      enabled: 0,
-    });
+    expect(f.readColumn("SELECT enabled FROM github_repositories")).toEqual([
+      0,
+    ]);
   } finally {
     release.resolve();
     await f.githubApp.processPending();
@@ -11509,9 +11233,9 @@ test("GitHub poll repairs dropped deliveries and revisits jobs behind unchanged 
   await renewFor(f, 60);
   expect(tags).toEqual([null, null, null, "queued", "in_progress", null]);
   // The two conditional 304s cost a quarter each. Reading jobs still costs one.
-  expect(f.readRow("SELECT next_at FROM github_poll_budget")).toEqual({
-    next_at: f.parts.now!() - 60_000 + 1500,
-  });
+  expect(f.readColumn("SELECT next_at FROM github_poll_budget")).toEqual([
+    f.parts.now!() - 60_000 + 1500,
+  ]);
   await f.post(
     "workflow_job",
     jobPayload("in_progress", {
@@ -11702,12 +11426,10 @@ test("GitHub poll follows local pagination and drops in-flight results after a l
     finish.resolve();
     await task;
   }
-  expect(f.readRows("SELECT job_id FROM github_jobs")).toEqual([
-    { job_id: 123 },
-  ]);
+  expect(f.readColumn("SELECT job_id FROM github_jobs")).toEqual([123]);
   expect(
-    f.readRow("SELECT last_reconciled_at FROM github_repositories"),
-  ).toEqual({ last_reconciled_at: null });
+    f.readColumn("SELECT last_reconciled_at FROM github_repositories"),
+  ).toEqual([null]);
 });
 
 test("GitHub poll distinguishes a missing job from a repository permission failure", async () => {
@@ -11752,30 +11474,26 @@ test("GitHub poll distinguishes a missing job from a repository permission failu
   await renewFor(f, 60);
   const firstScan = f.parts.now!();
   await renewFor(f, 60);
-  expect(f.readRows("SELECT DISTINCT received_at FROM github_jobs")).toEqual([
-    { received_at: firstScan },
+  expect(f.readColumn("SELECT DISTINCT received_at FROM github_jobs")).toEqual([
+    firstScan,
   ]);
   first = false;
   await renewFor(f, 60);
-  expect(f.readRows("SELECT status FROM github_jobs ORDER BY job_id")).toEqual([
-    { status: "in_progress" },
-    { status: "completed" },
-  ]);
   expect(
-    f.readRows(
+    f.readColumn("SELECT status FROM github_jobs ORDER BY job_id"),
+  ).toEqual(["in_progress", "completed"]);
+  expect(
+    f.readColumn(
       "SELECT last_reconciled_at FROM github_repositories ORDER BY repository_id",
     ),
-  ).toEqual([
-    { last_reconciled_at: null },
-    { last_reconciled_at: firstScan + 120_000 },
-  ]);
+  ).toEqual([null, firstScan + 120_000]);
   await renewFor(f, 14 * 60);
   expect(lookups).toBe(1);
   await renewFor(f, 60);
   expect(lookups).toBe(2);
   expect(
-    f.readRow("SELECT conclusion FROM github_jobs WHERE job_id = 123"),
-  ).toEqual({ conclusion: "success" });
+    f.readColumn("SELECT conclusion FROM github_jobs WHERE job_id = 123"),
+  ).toEqual(["success"]);
 });
 
 test("GitHub poll checks overdue jobs before expiry and accepts delayed starts only for local expirations", async () => {
@@ -11860,9 +11578,7 @@ test("GitHub poll keeps approval waits on idle cadence and wakes for a queued de
   await renewFor(f, 240);
   expect(lists).toBe(6);
   expect(direct).toBe(1);
-  expect(f.readRow("SELECT status FROM github_jobs")).toEqual({
-    status: "waiting",
-  });
+  expect(f.readColumn("SELECT status FROM github_jobs")).toEqual(["waiting"]);
   await renewFor(f, 60);
   expect(direct).toBe(2);
   await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
@@ -11891,9 +11607,9 @@ test("a throttled scan still expires an overdue queue entry", async () => {
     f.parts.now!() + 120_000,
   ]);
   await renewFor(f, 60);
-  expect(f.readRow("SELECT conclusion FROM github_jobs")).toEqual({
-    conclusion: "expired",
-  });
+  expect(f.readColumn("SELECT conclusion FROM github_jobs")).toEqual([
+    "expired",
+  ]);
 });
 
 test("GitHub label routes use live pool priority, repository selection and a scoped unrouted list", async () => {
@@ -11901,7 +11617,7 @@ test("GitHub label routes use live pool priority, repository selection and a sco
     async (url) =>
       url.endsWith("/access_tokens")
         ? pollToken("fixture")
-        : Response.json({ id: 456, run_attempt: 2, event: "push" }),
+        : runAttempt({ event: "push" }),
     undefined,
     "1234:admin:*",
   );
@@ -12094,12 +11810,7 @@ async function dispatchFixture(
           event: "pull_request",
         });
       if (url.endsWith("/runs/456/attempts/2"))
-        return Response.json({
-          id: 456,
-          run_attempt: 2,
-          event: "push",
-          actor: { login: "dev" },
-        });
+        return runAttempt({ event: "push", actor: { login: "dev" } });
       if (url.endsWith("/collaborators/dev"))
         return new Response(null, { status: 204 });
       if (init.method === "DELETE") {
@@ -12289,10 +12000,10 @@ test("moving one receipt in a FIFO tie preserves ordinary priority for later Git
   });
   expect(await ids()).toEqual([101, 102, 103, 104, 106, 105]);
   expect(
-    f.readRows(
+    f.readColumn(
       "SELECT github_id FROM queue_receipts WHERE priority_set_by IS NOT NULL",
     ),
-  ).toEqual([{ github_id: 106 }]);
+  ).toEqual([106]);
   await f.postJob(107, "queued", {
     labels: [...f.labels, "magickites-priority-high"],
   });
@@ -12308,18 +12019,11 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   f.setPool("pool-b", "routing_backend = 'shared'");
   const editor = await signedIn(f.send);
   scheduleBuildkiteJobs(f.parts, () => [
-    {
-      id: jobId,
-      rules: ["queue=other"],
-      priority: 0,
-      runnableAt: new Date(f.parts.now!()).toISOString(),
-    },
-    {
-      id: queueId,
-      rules: ["queue=ci-linux", "gpu=true"],
+    scheduled(jobId, f.parts.now!(), { rules: ["queue=other"] }),
+    scheduled(queueId, f.parts.now!(), {
       priority: 9,
-      runnableAt: new Date(f.parts.now!()).toISOString(),
-    },
+      rules: ["queue=ci-linux", "gpu=true"],
+    }),
   ]);
   await f.postJob(123);
   f.advance(16_000);
@@ -12342,8 +12046,11 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   });
   expect(scoped[1].receiptId).toBeUndefined();
   expect(
-    f.readRow("SELECT id FROM queue_receipts WHERE buildkite_id = ?", queueId),
-  ).toBeNull();
+    f.readColumn(
+      "SELECT id FROM queue_receipts WHERE buildkite_id = ?",
+      queueId,
+    ),
+  ).toEqual([]);
   expect(
     (await queue("?pool=pool-b")).map((row: { id: string }) => row.id),
   ).toEqual([jobId]);
@@ -12472,9 +12179,7 @@ test("GitHub priority cannot promote a held job or bypass an overlapping hold", 
 
 test("priority labels preserve strict GitHub matching, subset holds and the 100-label limit", async () => {
   const f = await dispatchFixture();
-  f.observe
-    .run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
-      queue_key = NULL, encrypted_agent_token = NULL, strict_fifo = 1, priority_enabled = 1 WHERE pool_id = 'pool-a'`);
+  f.setPool("pool-a", `${githubRoute}, strict_fifo = 1, priority_enabled = 1`);
   const labels = Array.from({ length: 98 }, (_, i) => `label-${i}`);
   f.observe.run(
     "UPDATE pool_label_route_settings SET labels_json = ? WHERE pool_id = 'pool-a'",
@@ -12533,18 +12238,11 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
         );
       }
       return scheduledJobsResponse(init, [
-        {
-          id: jobId,
-          rules: ["queue=ci-linux"],
-          priority: -2,
-          runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
-        },
-        {
-          id: queueId,
-          rules: ["queue=ci-linux", "gpu=true"],
+        scheduled(jobId, f.parts.now!() - 8000, { priority: -2 }),
+        scheduled(queueId, f.parts.now!() - 9000, {
           priority: 9,
-          runnableAt: new Date(f.parts.now!() - 9000).toISOString(),
-        },
+          rules: ["queue=ci-linux", "gpu=true"],
+        }),
       ]);
     },
   };
@@ -12722,8 +12420,8 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
   await refresh();
   expect(receipt()).toBeNull();
   expect(
-    f.readRow("SELECT region FROM analytics_jobs WHERE job_id = ?", jobId),
-  ).toEqual({ region: "DE" });
+    f.readColumn("SELECT region FROM analytics_jobs WHERE job_id = ?", jobId),
+  ).toEqual(["DE"]);
 });
 
 test.each([422, 502])(
@@ -12744,14 +12442,7 @@ test.each([422, 502])(
       organization: "example-org",
       token: apiToken,
       fetch: async (_url, init) =>
-        scheduledJobsResponse(init, [
-          {
-            id: jobId,
-            rules: ["queue=ci-linux"],
-            priority: 0,
-            runnableAt: new Date(f.now() - 8000).toISOString(),
-          },
-        ]),
+        scheduledJobsResponse(init, [scheduled(jobId, f.now() - 8000)]),
     });
     const reject = mock(async () =>
       status === 422
@@ -12848,9 +12539,7 @@ test("supervisor FIFO defaults to best effort and accepts only unique per-job la
 
 test("supervisor FIFO preserves receipt order on ties and holds the reservation across a delayed completion", async () => {
   const f = await dispatchFixture();
-  f.observe
-    .run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
-      queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`);
+  f.setPool("pool-a", githubRoute);
   f.parts.buildkite.listLiveJobs = async () => {
     throw new Error("GitHub-only runner contacted Buildkite");
   };
@@ -12871,10 +12560,10 @@ test("supervisor FIFO preserves receipt order on ties and holds the reservation 
   ).toBe(204);
   expect((await f.b()).status).toBe(200);
   expect(
-    f.readRow(
+    f.readColumn(
       "SELECT external_id FROM routed_jobs WHERE runner_id = 'runner-b'",
     ),
-  ).toEqual({ external_id: "125" });
+  ).toEqual(["125"]);
   expect((await f.a()).status).toBe(204);
   await f.postJob(140, "completed", {
     runner_name: first.runnerName,
@@ -12921,8 +12610,8 @@ test("supervisor FIFO checks the current grant and job again after JIT provision
     f.readRow("SELECT * FROM runner_claims WHERE finished_at IS NULL"),
   ).toBeNull();
   expect(
-    f.readRow("SELECT jit_runner_id FROM runner_claims WHERE released = 1"),
-  ).toEqual({ jit_runner_id: 1 });
+    f.readColumn("SELECT jit_runner_id FROM runner_claims WHERE released = 1"),
+  ).toEqual([1]);
 });
 
 test("supervisor FIFO withholds a JIT registration that could pick up an unrouted subset", async () => {
@@ -13206,13 +12895,13 @@ test("supervisor cleanup retires only a missing app's own JIT registration, tole
   expect(f.deletions).toEqual([]);
   f.setRunner("runner-a", "app_missing = 1");
   expect(
-    f.readRow("SELECT state FROM routed_jobs WHERE external_id = '121'"),
-  ).toEqual({ state: "completed" });
+    f.readColumn("SELECT state FROM routed_jobs WHERE external_id = '121'"),
+  ).toEqual(["completed"]);
   expect(
-    f.readRow(
+    f.readColumn(
       "SELECT released FROM runner_claims WHERE runner_id = 'runner-a'",
     ),
-  ).toEqual({ released: 1 });
+  ).toEqual([1]);
   await expect(
     f.githubApp.cleanupJit({ ...f.lease.lease!, fence: 100 }),
   ).rejects.toThrow();
@@ -13247,9 +12936,7 @@ test("supervisor cleanup retries an undeliverable JIT registration after the dra
   expect(f.deletions).toEqual(
     Array(2).fill("https://api.github.com/repos/team/app/actions/runners/1"),
   );
-  expect(f.readRow("SELECT state FROM dispatch_queue")).toEqual({
-    state: "waiting",
-  });
+  expect(f.readColumn("SELECT state FROM dispatch_queue")).toEqual(["waiting"]);
 });
 
 test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at zero", async () => {
@@ -13260,16 +12947,9 @@ test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at 
   await f.postJob(120);
   expect(wake).toHaveBeenCalled();
   await f.loop.pass();
-  expect(f.readRows("SELECT source FROM dispatch_queue")).toEqual([
-    { source: "github" },
-  ]);
+  expect(f.readColumn("SELECT source FROM dispatch_queue")).toEqual(["github"]);
   scheduleBuildkiteJobs(f.parts, () => [
-    {
-      id: jobId,
-      rules: ["queue=ci-linux"],
-      priority: 0,
-      runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
-    },
+    scheduled(jobId, f.parts.now!() - 8000),
   ]);
   const timestamp = Math.floor(f.parts.now!() / 1000);
   const body = JSON.stringify({ event: "job.scheduled" });
@@ -13289,8 +12969,8 @@ test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at 
   expect(wake).toHaveBeenCalledTimes(1);
   await f.loop.pass();
   expect(
-    f.readRows("SELECT source FROM dispatch_queue ORDER BY source"),
-  ).toEqual([{ source: "buildkite" }, { source: "github" }]);
+    f.readColumn("SELECT source FROM dispatch_queue ORDER BY source"),
+  ).toEqual(["buildkite", "github"]);
 });
 
 test("a JIT response crossing a lease change leaves cleanup evidence but cannot release or dispatch", async () => {
@@ -13317,18 +12997,16 @@ test("a JIT response crossing a lease change leaves cleanup evidence but cannot 
   f.githubApp.cleanupJit = (lease) => (pending = cleanup(lease));
   await f.loop.pass();
   await pending;
-  expect(f.readRow("SELECT released FROM runner_claims")).toEqual({
-    released: 1,
-  });
+  expect(f.readColumn("SELECT released FROM runner_claims")).toEqual([1]);
   expect(f.deletions).toEqual([
     "https://api.github.com/repos/team/app/actions/runners/1",
   ]);
   await expect(
     releaseOrder(f.store, previous, row.claim_id, 1, false),
   ).rejects.toMatchObject({ guard: "lease" });
-  expect(f.readRow("SELECT jit_runner_id FROM runner_claims")).toEqual({
-    jit_runner_id: null,
-  });
+  expect(f.readColumn("SELECT jit_runner_id FROM runner_claims")).toEqual([
+    null,
+  ]);
 });
 
 const heldPath = "/v1/jobs/github-policy";
@@ -13837,16 +13515,16 @@ test("GitHub policy uses the comment or review author and the pull author, never
   expect(checked.sort()).toEqual(["guest", "guest", "owner", "owner", "owner"]);
   f.setPool("pool-a", "fork_policy = 'block-forks'");
   expect(
-    f.readRows(
+    f.readColumn(
       "SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id",
     ),
-  ).toEqual([{ job_id: 205 }, { job_id: 206 }, { job_id: 207 }]);
+  ).toEqual([205, 206, 207]);
   f.setPool("pool-a", "fork_policy = 'require-approval'");
   expect(
-    f.readRows(
+    f.readColumn(
       "SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id",
     ),
-  ).toEqual([{ job_id: 205 }, { job_id: 206 }]);
+  ).toEqual([205, 206]);
 });
 
 test("GitHub policy distinguishes GitHub waiting, approval and terminal rejection with exact pool grants", async () => {
@@ -13865,8 +13543,8 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
   expect(pending).toMatchObject({ reason: "needs-approval", poolId: "pool-a" });
   const wake = mock(() => {});
   f.loop.wake = wake;
-  expect(f.readRows("SELECT state FROM dispatch_queue")).toEqual([
-    { state: "approval" },
+  expect(f.readColumn("SELECT state FROM dispatch_queue")).toEqual([
+    "approval",
   ]);
   await decision({ ...pending, poolId: "pool-b" }, "approve", 409);
   await decision(
@@ -13923,7 +13601,7 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
       async (url) =>
         url.endsWith("/access_tokens")
           ? pollToken()
-          : Response.json({ id: 456, run_attempt: 2, event: "pull_request" }),
+          : runAttempt({ event: "pull_request" }),
       undefined,
       "1234:" + grant,
       true,
@@ -13973,9 +13651,9 @@ test("GitHub policy enriches a polled attempt once and reuses the evidence for s
   seed(f.observe, "shared");
   await renewFor(f, 60);
   await f.githubApp.processPending();
-  expect(f.readRows("SELECT state FROM dispatch_queue")).toEqual([
-    { state: "waiting" },
-    { state: "waiting" },
+  expect(f.readColumn("SELECT state FROM dispatch_queue")).toEqual([
+    "waiting",
+    "waiting",
   ]);
   await renewFor(f, 60);
   await f.githubApp.processPending();
@@ -14046,9 +13724,7 @@ test("GitHub policy verifies the exact fork PR when the run omits links and reje
     policy_result: "allowed",
   };
   expect(state()).toEqual([allowed]);
-  expect(f.readRow("SELECT state FROM dispatch_queue")).toEqual({
-    state: "waiting",
-  });
+  expect(f.readColumn("SELECT state FROM dispatch_queue")).toEqual(["waiting"]);
   f.observe.run("UPDATE pools SET fork_policy = 'require-approval'");
   expect(state()).toEqual([{ ...allowed, policy_result: "needs-approval" }]);
   f.observe.run("UPDATE pools SET fork_policy = NULL");
@@ -14086,12 +13762,7 @@ test("GitHub policy retries temporary collaborator failures and caches only defi
         status: [503, 429, 0, 403, 204][checks.length - 1] ?? 500,
       });
     }
-    return Response.json({
-      id: 456,
-      run_attempt: 2,
-      event: "push",
-      actor: { login: "dev" },
-    });
+    return runAttempt({ event: "push", actor: { login: "dev" } });
   });
   seed(f.observe, "shared");
   await f.post("workflow_job", jobPayload("queued", { labels: runnerLabels }));
@@ -14146,9 +13817,7 @@ test("GitHub policy retries a temporary fork lookup outage without persisting an
         },
       ]);
     }
-    return Response.json({
-      id: 456,
-      run_attempt: 2,
+    return runAttempt({
       event: "pull_request",
       head_repository: { id: 99 },
       head_sha: sha,
