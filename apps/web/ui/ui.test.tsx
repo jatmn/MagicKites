@@ -1372,15 +1372,16 @@ describe("apps/web/ui shared layer", () => {
     // Escape dismisses a toast only when unhandled and no dialog is open.
     const noDialogDoc = { querySelector: () => null };
     const openDialogDoc = { querySelector: () => ({}) as Element };
-    for (const [key, defaultPrevented, doc, dismisses] of [
-      ["Escape", false, noDialogDoc, true],
-      ["Escape", true, noDialogDoc, false],
-      ["Escape", false, openDialogDoc, false],
-      ["Enter", false, noDialogDoc, false],
+    for (const [name, key, defaultPrevented, doc, dismisses] of [
+      ["Escape", "Escape", false, noDialogDoc, true],
+      ["handled Escape", "Escape", true, noDialogDoc, false],
+      ["Escape with an open dialog", "Escape", false, openDialogDoc, false],
+      ["Enter", "Enter", false, noDialogDoc, false],
     ] as const)
-      expect(shouldDismissToastOnEscape({ key, defaultPrevented }, doc)).toBe(
-        dismisses,
-      );
+      expect(
+        shouldDismissToastOnEscape({ key, defaultPrevented }, doc),
+        name,
+      ).toBe(dismisses);
 
     clearToasts();
     expect(getToastSnapshot()).toHaveLength(0);

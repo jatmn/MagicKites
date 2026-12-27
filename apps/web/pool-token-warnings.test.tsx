@@ -47,6 +47,7 @@ test("classifyPoolTokenWarning prefers stable codes over English prose and falls
   ] as const)
     expect(
       classifyPoolTokenWarning("Arbitrary future rewording", code),
+      code,
     ).toMatchObject(expected);
   // Unknown code falls back to prose matching.
   expect(
