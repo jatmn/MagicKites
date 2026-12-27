@@ -26,49 +26,28 @@ test("preflightWarningDetails prefers structured warningDetails and falls back t
 });
 
 test("classifyPoolTokenWarning prefers stable codes over English prose and falls back for unknown codes", () => {
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+  for (const [code, expected] of [
+    [
       "token-missing-run-jobs",
-    ),
-  ).toMatchObject({
-    label: "Token permissions",
-    tone: "critical",
-  });
-  expect(
-    classifyPoolTokenWarning("Arbitrary future rewording", "token-unverified"),
-  ).toMatchObject({
-    label: "Token check",
-    tone: "attention",
-    unverified: true,
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
-      "queue-dispatch-paused",
-    ),
-  ).toMatchObject({
-    label: "Paused at save",
-    tone: "attention",
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+      { label: "Token permissions", tone: "critical" },
+    ],
+    [
+      "token-unverified",
+      { label: "Token check", tone: "attention", unverified: true },
+    ],
+    ["queue-dispatch-paused", { label: "Paused at save", tone: "attention" }],
+    [
       "token-ip-allow-list",
-    ),
-  ).toMatchObject({
-    label: "Allowed IP addresses",
-    tone: "attention",
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+      { label: "Allowed IP addresses", tone: "attention" },
+    ],
+    [
       "scaling-policy-unconfirmed",
-    ),
-  ).toMatchObject({
-    label: "Scaling settings",
-    tone: "attention",
-  });
+      { label: "Scaling settings", tone: "attention" },
+    ],
+  ] as const)
+    expect(
+      classifyPoolTokenWarning("Arbitrary future rewording", code),
+    ).toMatchObject(expected);
   // Unknown code falls back to prose matching.
   expect(
     classifyPoolTokenWarning(
