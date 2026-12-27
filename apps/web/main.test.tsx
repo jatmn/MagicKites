@@ -1,5 +1,12 @@
 import { settingsPages } from "./dashboard-navigation.ts";
 import {
+  dashboardPool,
+  fleetTotals,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+} from "./tests/fleet-snapshots.ts";
+import {
   expectSettingsTemplate,
   renderLoadedSettings,
 } from "./tests/settings-template.ts";
@@ -254,66 +261,30 @@ const settingsLimits = {
 
 const healthyFleet: FleetResponse = {
   access: { githubUserId: 1234, pools: "*" },
-  totals: {
+  totals: fleetTotals({
     desiredRunners: 2,
-    inFlightRunners: 1,
-    observedRunners: 1,
-    observedPools: 1,
-    totalPools: 1,
-    readyPods: 1,
-    connectedAgents: 1,
     busyAgents: 1,
     idleAgents: 0,
-    pausedAgents: 0,
-    startingRunners: 0,
-    drainingRunners: 0,
-    unregisteredPods: 0,
-    totalRestarts: 0,
-    cpuCores: 1,
-    cpuLimitCores: 2,
-    cpuUtilizationRatio: 0.5,
     ramBytes: 512 * 1024 * 1024,
     ramLimitBytes: 1024 * 1024 * 1024,
-    ramUtilizationRatio: 0.5,
     egressBytesPerSecond: 100,
-  },
+  }),
   pools: [
-    {
-      id: "pool-a",
-      revision: 1,
+    dashboardPool("pool-a", {
       name: "Linux AMD64",
-      queue: "ci-linux",
-      region: "DE",
       podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
       desired: 2,
-      inFlight: 1,
-      observed: 1,
-      status: "observed",
       lastObservedAt: 1_800_000_000_000,
-      agentsReadable: true,
-      queueAgents: [],
       runners: [
-        {
-          id: "runner-1",
+        dashboardRunner("runner-1", {
           name: "ci-01",
-          state: "ready",
           release: "0.2.0",
           digest: `sha256:${"a".repeat(64)}`,
           pods: [
-            {
-              id: "pod-1",
-              region: "DE",
+            dashboardPod("pod-1", {
               firstSeenAt: 1_799_999_000_000,
               status: "Running",
-              containers: [
-                {
-                  id: "c-1",
-                  name: "runner",
-                  ready: true,
-                  restarts: 0,
-                  exitCode: null,
-                },
-              ],
+              containers: [snapshotContainer("c-1")],
               agent: {
                 id: "agent-1",
                 name: "ci-01",
@@ -331,15 +302,12 @@ const healthyFleet: FleetResponse = {
               cpuLimitCores: 2,
               ramBytes: 512 * 1024 * 1024,
               ramLimitBytes: 1024 * 1024 * 1024,
-              ephemeralBytes: null,
-              ephemeralLimitBytes: null,
               egressBytesPerSecond: 100,
-              reported: null,
-            },
+            }),
           ],
-        },
+        }),
       ],
-    },
+    }),
   ],
   runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
 };

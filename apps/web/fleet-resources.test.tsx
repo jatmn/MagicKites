@@ -45,12 +45,14 @@ import {
   minimumPodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
 import {
+  fleetTotals,
   readFleet,
   requestFleet,
   snapshotContainer,
   snapshotPod,
   snapshotPool,
   snapshotRunner,
+  viewerActions,
 } from "./tests/fleet-snapshots.ts";
 import { hides, shows } from "./tests/markup.ts";
 
@@ -110,20 +112,7 @@ function renderPoolPanel(
   > = {},
 ) {
   return renderToStaticMarkup(
-    <PoolsPanel
-      pool={pool}
-      status=""
-      {...options}
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
+    <PoolsPanel pool={pool} status="" {...options} actions={viewerActions} />,
   );
 }
 
@@ -309,23 +298,13 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
 });
 
 /** One reporting pool with one busy runner, no limits and no job history. */
-const totals = {
+const totals = fleetTotals({
   desiredRunners: null,
   inFlightRunners: 0,
-  observedRunners: 1,
   activeRunners: 1,
-  observedPools: 1,
   unreportingPools: 0,
-  totalPools: 1,
-  readyPods: 1,
-  connectedAgents: 1,
   busyAgents: 1,
   idleAgents: 0,
-  pausedAgents: 0,
-  startingRunners: 0,
-  drainingRunners: 0,
-  unregisteredPods: 0,
-  totalRestarts: 0,
   jobsRunningNow: 1,
   jobsRun: null,
   jobsPassed: null,
@@ -333,11 +312,9 @@ const totals = {
   cpuCores: null,
   cpuLimitCores: null,
   cpuUtilizationRatio: null,
-  ramBytes: gib,
   ramLimitBytes: null,
   ramUtilizationRatio: null,
-  egressBytesPerSecond: 0,
-};
+});
 
 test("FleetTotals displays partial-fleet counts with coverage tip, visible reasons when zero report, and URL-synced period routes", () => {
   const partialHtml = renderToStaticMarkup(

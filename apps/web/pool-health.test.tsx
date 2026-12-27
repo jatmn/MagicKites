@@ -1,34 +1,24 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { parseDashboardRoute } from "./dashboard-navigation.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
-import type { FleetResponse } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
 import { queries } from "./queries.ts";
+import {
+  readFleet,
+  snapshotPool,
+  viewerActions,
+} from "./tests/fleet-snapshots.ts";
 
 afterEach(() => queries.removeQueries({ queryKey: ["pool-overview"] }));
 
 test("the directory and Overview avoid legacy health reads and link to scoped Analytics", async () => {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const { pools } = await readFleet({
     readPools: async () =>
-      ["a&b", "empty", "partial"].map((id) => ({
-        id,
-        name: `Linux ${id}`,
-        revision: 1,
-        queue: "ci",
-        region: "DE",
-        inFlight: 0,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
-      })),
+      ["a&b", "empty", "partial"].map((id) =>
+        snapshotPool(id, { name: `Linux ${id}`, revision: 1, queue: "ci" }),
+      ),
   });
-  const { pools } = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   const list = renderToStaticMarkup(
     <PoolDirectory pools={pools} period="7d" />,
   );
@@ -40,20 +30,7 @@ test("the directory and Overview avoid legacy health reads and link to scoped An
   const pool = pools.find((entry) => entry.id === "a&b");
   if (!pool) throw new Error("Missing pool");
   const html = renderToStaticMarkup(
-    <PoolsPanel
-      pool={pool}
-      period="7d"
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
+    <PoolsPanel pool={pool} period="7d" status="" actions={viewerActions} />,
   );
   expect(html).not.toContain("Job health through");
   expect(

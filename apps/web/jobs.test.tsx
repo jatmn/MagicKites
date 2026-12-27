@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { describeActivity, safeAlertLink } from "./activity-model.ts";
 import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
@@ -45,11 +44,15 @@ import {
 } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import {
+  dashboardPod,
+  dashboardPool,
+  dashboardRunner,
   readFleet,
   snapshotContainer,
   snapshotPod,
   snapshotPool,
   snapshotRunner,
+  viewerActions,
 } from "./tests/fleet-snapshots.ts";
 import { hides, shows } from "./tests/markup.ts";
 import { IconButton } from "./ui/icon-button.tsx";
@@ -364,33 +367,12 @@ test("IconButton renders accessible anchor for external links and accessible but
   shows(dangerHtml, "icon-button-danger");
 });
 
-const observedPool: Pool = {
-  id: "pool-a",
-  revision: 1,
+const observedPool = dashboardPool("pool-a", {
   name: "Linux CI",
-  queue: "ci-linux",
-  region: "DE",
-  status: "observed",
   desired: 0,
   inFlight: 0,
   observed: 0,
-  lastObservedAt: null,
-  podCeiling: defaultPodResourceCeiling,
-  agentsReadable: true,
-  queueAgents: [],
-  runners: [],
-};
-
-/** Pool actions for a viewer who may not change power. */
-const actions = {
-  deleting: new Set<string>(),
-  power: {
-    changes: new Map(),
-    gates: undefined,
-    allowed: () => false,
-    change: () => {},
-  },
-};
+});
 
 const makeRow = (pool: Pool): ContainerRow => {
   const runner = pool.runners![0]!;
@@ -415,18 +397,16 @@ test("Pool directory summarizes queues while pool and runner details show curren
     observed: 1,
     lastObservedAt: 1_700_000_000_000,
     runners: [
-      {
-        ...snapshotRunner("runner-1", { name: "ci-01", release: "0.2.0" }),
+      dashboardRunner("runner-1", {
+        name: "ci-01",
+        release: "0.2.0",
         pods: [
-          {
-            ...snapshotPod("pod-1", {
-              cpuCores: 0.5,
-              cpuLimitCores: 4,
-              ramBytes: 1024 ** 3,
-              ramLimitBytes: 8 * 1024 ** 3,
-            }),
+          dashboardPod("pod-1", {
+            cpuCores: 0.5,
+            cpuLimitCores: 4,
+            ramBytes: 1024 ** 3,
+            ramLimitBytes: 8 * 1024 ** 3,
             containers: [snapshotContainer("c-1")],
-            reported: null,
             agent: {
               id: "agent-1",
               name: "ci-01",
@@ -442,9 +422,9 @@ test("Pool directory summarizes queues while pool and runner details show curren
                   }
                 : null,
             },
-          },
+          }),
         ],
-      },
+      }),
     ],
   });
 
@@ -455,7 +435,7 @@ test("Pool directory summarizes queues while pool and runner details show curren
     <PoolsPanel
       pool={busyPool}
       status=""
-      actions={actions}
+      actions={viewerActions}
       queueSummary={samplePoolSummary}
     />,
   );
@@ -463,7 +443,7 @@ test("Pool directory summarizes queues while pool and runner details show curren
   shows(busyPoolHtml, 'href="#/pools/pool-a/jobs"', "Oldest 7 min");
 
   const idlePoolHtml = renderToStaticMarkup(
-    <PoolsPanel pool={idlePool} status="" actions={actions} />,
+    <PoolsPanel pool={idlePool} status="" actions={viewerActions} />,
   );
   expect(idlePoolHtml).not.toContain("Current job:");
   expect(idlePoolHtml).toContain(">Idle<");
@@ -808,7 +788,7 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       ],
     };
     const queueHtml = renderToStaticMarkup(
-      <PoolsPanel pool={queueOnly} status="" actions={actions} />,
+      <PoolsPanel pool={queueOnly} status="" actions={viewerActions} />,
     );
     expect(queueHtml).toContain("Couldn’t check runners");
     expect(queueHtml).not.toContain("1 / 4");
@@ -821,7 +801,7 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       ),
     };
     const partialHtml = renderToStaticMarkup(
-      <PoolsPanel pool={partial} status="" actions={actions} />,
+      <PoolsPanel pool={partial} status="" actions={viewerActions} />,
     );
     expect(partialHtml).toContain("Couldn’t check runners");
     expect(partialHtml).not.toContain("1 / 4");

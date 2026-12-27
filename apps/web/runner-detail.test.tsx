@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
-import type { ContainerRow, Pool } from "./fleet-model.ts";
+import type { ContainerRow } from "./fleet-model.ts";
 import { RunnerDetail, RunnerDiagnostics } from "./runner-detail.tsx";
+import {
+  dashboardPool,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+} from "./tests/fleet-snapshots.ts";
 
 function makeRow(
   reported: ContainerRow["pod"]["reported"],
@@ -11,58 +16,27 @@ function makeRow(
     memoryMiB: 4_096,
   },
 ): ContainerRow {
-  const pool: Pool = {
-    id: "pool-a",
-    revision: 1,
+  const pool = dashboardPool("pool-a", {
     name: "Pool A",
-    queue: "ci-linux",
-    region: "DE",
-    status: "observed",
-    desired: 1,
-    inFlight: 1,
-    observed: 1,
-    lastObservedAt: null,
-    podCeiling: defaultPodResourceCeiling,
     resourceLimits,
-    agentsReadable: true,
-    queueAgents: [],
     runners: [
-      {
-        id: "r-1",
+      dashboardRunner("r-1", {
         name: "ci-01",
-        state: "ready",
         release: "0.2.0",
-        digest: null,
         resourceLimits,
         pods: [
-          {
-            id: "pod-1",
-            region: "DE",
-            firstSeenAt: null,
-            status: "running",
-            agent: null,
+          dashboardPod("pod-1", {
             reported,
             cpuCores: 0.5,
             cpuLimitCores: 8,
             ramBytes: 256 * 2 ** 20,
             ramLimitBytes: 32 * 2 ** 30,
-            ephemeralBytes: null,
-            ephemeralLimitBytes: null,
-            egressBytesPerSecond: null,
-            containers: [
-              {
-                id: "c-1",
-                name: "runner",
-                ready: true,
-                restarts: 0,
-                exitCode: null,
-              },
-            ],
-          },
+            containers: [snapshotContainer("c-1")],
+          }),
         ],
-      },
+      }),
     ],
-  };
+  });
   const runner = pool.runners![0]!;
   const pod = runner.pods[0]!;
   return {

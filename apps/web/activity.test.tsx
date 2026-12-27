@@ -26,6 +26,7 @@ import {
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
 import { setDeletedPools } from "./deleted-pools.ts";
+import { dashboardPool, fleetTotals } from "./tests/fleet-snapshots.ts";
 import { reactElements } from "./tests/find-react-element.ts";
 import { hides, shows } from "./tests/markup.ts";
 
@@ -548,49 +549,19 @@ test("each alert type opens the exact page where it is inspected or fixed, withi
   ).toBe("View ci-01 →");
 });
 
-const basePool: Pool = {
-  id: "pool-a",
-  revision: 1,
+const basePool = dashboardPool("pool-a", {
   name: "Linux AMD64",
-  queue: "ci-linux",
-  region: "DE",
   podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
-  desired: 1,
-  inFlight: 1,
-  observed: 1,
-  status: "observed",
   lastObservedAt: 1_800_000_000_000,
-  agentsReadable: true,
-  queueAgents: [],
-  runners: [],
-};
+});
 
 function fleetOf(pools: Pool[]): FleetResponse {
   return {
     access: { githubUserId: 1, pools: "*" },
-    totals: {
-      desiredRunners: 1,
-      inFlightRunners: 1,
-      observedRunners: 1,
+    totals: fleetTotals({
       observedPools: pools.length,
       totalPools: pools.length,
-      readyPods: 1,
-      connectedAgents: 1,
-      busyAgents: 0,
-      idleAgents: 1,
-      pausedAgents: 0,
-      startingRunners: 0,
-      drainingRunners: 0,
-      unregisteredPods: 0,
-      totalRestarts: 0,
-      cpuCores: 1,
-      cpuLimitCores: 2,
-      cpuUtilizationRatio: 0.5,
-      ramBytes: 1024 ** 3,
-      ramLimitBytes: 2 * 1024 ** 3,
-      ramUtilizationRatio: 0.5,
-      egressBytesPerSecond: 0,
-    },
+    }),
     pools,
   };
 }

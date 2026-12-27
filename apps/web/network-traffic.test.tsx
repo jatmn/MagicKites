@@ -4,12 +4,12 @@ import type {
   AnalyticsDashboardResponse,
   AnalyticsResponse,
 } from "../../packages/metrics/analytics.ts";
-import type { FleetResponse } from "./fleet-model.ts";
 import { FleetTotals } from "./fleet-view.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { sumMeasuredPoints } from "./analytics-model.ts";
 import { NetworkTrafficCard, trafficRows } from "./network-traffic.tsx";
 import { queries } from "./queries.ts";
+import { fleetTotals } from "./tests/fleet-snapshots.ts";
 
 afterEach(() => {
   queries.clear();
@@ -63,30 +63,15 @@ function renderOverview() {
   );
 }
 
-const totals: FleetResponse["totals"] = {
-  desiredRunners: 1,
-  inFlightRunners: 1,
-  observedRunners: 1,
+const totals = fleetTotals({
   activeRunners: 1,
-  observedPools: 1,
-  totalPools: 1,
-  readyPods: 1,
-  connectedAgents: 1,
-  busyAgents: 0,
-  idleAgents: 1,
-  pausedAgents: 0,
-  startingRunners: 0,
-  drainingRunners: 0,
-  unregisteredPods: 0,
-  totalRestarts: 0,
   cpuCores: 0.5,
   cpuLimitCores: 8,
   cpuUtilizationRatio: 0.5 / 8,
   ramBytes: 2 ** 30,
   ramLimitBytes: 32 * 2 ** 30,
   ramUtilizationRatio: 1 / 32,
-  egressBytesPerSecond: 0,
-};
+});
 
 test("traffic rows split outbound into billable and non-billable and keep unreported inbound volume unavailable", () => {
   const [sent, received] = trafficRows(1.25);

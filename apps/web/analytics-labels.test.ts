@@ -85,6 +85,13 @@ import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { Budgets } from "./budgets.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import { computeAlerts } from "../manager/server/activity.ts";
+import {
+  dashboardPool,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+  viewerActions,
+} from "./tests/fleet-snapshots.ts";
 
 /** Plain-language dashboard copy policy (#165): banned technical/vendor jargon in visible UI text (tooltips and collapsed technical-details disclosures are allowed). */
 const bannedJargon = new RegExp(
@@ -133,15 +140,8 @@ const sampleSummary: AnalyticsSummary = {
   throttledSeconds: 4,
 };
 
-const container = (id: string, name: string) => ({
-  id,
-  name,
-  ready: true,
-  restarts: 0,
-  exitCode: null,
-});
-const runnerContainer = container("c1", "runner");
-const postgresContainer = container("c2", "postgres");
+const runnerContainer = snapshotContainer("c1");
+const postgresContainer = snapshotContainer("c2", { name: "postgres" });
 const twoContainers = [runnerContainer, postgresContainer];
 const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
 const noop = () => {};
@@ -172,48 +172,33 @@ const sampleFleet: FleetResponse = {
     egressBytesPerSecond: null,
   },
   pools: [
-    {
-      id: "pool-a",
-      revision: 1,
+    dashboardPool("pool-a", {
       name: "Linux AMD64",
-      queue: "ci-linux",
-      region: "DE",
       podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
       desired: 3,
       inFlight: 2,
-      observed: 1,
       status: "unavailable",
-      lastObservedAt: null,
       agentsReadable: false,
       queueAgents: null,
       runners: [
-        {
-          id: "r1",
+        dashboardRunner("r1", {
           name: "ci-01",
-          state: "ready",
           release: "0.2.0",
-          digest: null,
           pods: [
-            {
-              id: "p1",
-              region: "DE",
-              firstSeenAt: null,
+            dashboardPod("p1", {
               status: "Running",
               containers: [runnerContainer],
-              agent: null,
               cpuCores: 1,
               cpuLimitCores: 2,
               ramBytes: 512 * 1024 ** 2,
               ramLimitBytes: 1024 ** 3,
               ephemeralBytes: 128 * 1024 ** 2,
               ephemeralLimitBytes: 1024 ** 3,
-              egressBytesPerSecond: null,
-              reported: null,
-            },
+            }),
           ],
-        },
+        }),
       ],
-    },
+    }),
   ],
 };
 
@@ -605,15 +590,7 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       pool: samplePool,
       status: "",
       writesEnabled: false,
-      actions: {
-        deleting: new Set<string>(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: noop,
-        },
-      },
+      actions: viewerActions,
     }),
     RunnerTable: createElement(RunnerTable, {
       rows,

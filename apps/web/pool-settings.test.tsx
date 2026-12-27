@@ -1,7 +1,11 @@
 import { poolSettingsSections } from "./dashboard-navigation.ts";
 import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
 import { reactElements } from "./tests/find-react-element.ts";
-import { readFleet, snapshotPool } from "./tests/fleet-snapshots.ts";
+import {
+  readFleet,
+  snapshotPool,
+  viewerActions,
+} from "./tests/fleet-snapshots.ts";
 import { hides, shows } from "./tests/markup.ts";
 import {
   adminAccess,
@@ -261,13 +265,6 @@ const poolSession = (
   capabilities: { pool, installation },
 });
 
-const power = {
-  changes: new Map(),
-  gates: undefined,
-  allowed: () => false,
-  change: () => {},
-};
-
 test("the pool card's scaling warnings open that pool's settings", async () => {
   const [missing, capped] = await scalingPools();
   const policyViewer = poolSession("manager", ["view-status", "view-policy"]);
@@ -276,7 +273,7 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
       pool={pool}
       status=""
       session={session}
-      actions={{ deleting: new Set(), power }}
+      actions={viewerActions}
     />
   );
   expect(renderToStaticMarkup(panel(missing, policyViewer))).toContain(
@@ -314,7 +311,7 @@ test("a pool page shows its policy notice and the matching policy alert once, wi
         "manage-alerts",
       ])}
       alerts={{ alerts: [policyAlert] }}
-      actions={{ deleting: new Set(), power }}
+      actions={viewerActions}
     />,
   );
   expect(html.match(/data-slot="attention-item"/g)).toHaveLength(1);
