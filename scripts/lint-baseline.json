@@ -447,7 +447,7 @@
       "eslint(no-await-in-loop)": 58,
       "eslint(no-shadow)": 4,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 386,
+      "typescript(no-non-null-assertion)": 384,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(prefer-array-find)": 1
