@@ -623,6 +623,8 @@ function seed(observe: Database, routing?: "shared") {
 const githubRoute = `routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
   queue_key = NULL, encrypted_agent_token = NULL`;
 
+const everyPoolViewer = { grants: "1234:read-only:*" };
+
 /** A migrated store holding pool-a, its runner and pool-b. */
 async function seededFixture(
   options: Parameters<typeof fixture>[0] = {},
@@ -1716,15 +1718,16 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
     pausedTimeoutInMinutes: null,
   };
   providers.status = async () => healthyStatus;
+  const idleAgent = {
+    id: agentId,
+    connection: "connected",
+    activity: "idle",
+    paused: false,
+  };
   const baseline = await fleet();
   const baselineAt = baseline.pools[0].lastObservedAt;
   expect(baseline.pools[0].runners[0].pods[0]).toMatchObject({
-    agent: {
-      id: agentId,
-      connection: "connected",
-      activity: "idle",
-      paused: false,
-    },
+    agent: idleAgent,
   });
   expect(baseline.pools[0].runners[0].pods[0].lastKnownAgent).toBeUndefined();
 
@@ -1742,15 +1745,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
         pods: [
           {
             agent: "unknown",
-            lastKnownAgent: {
-              observedAt: baselineAt,
-              agent: {
-                id: agentId,
-                connection: "connected",
-                activity: "idle",
-                paused: false,
-              },
-            },
+            lastKnownAgent: { observedAt: baselineAt, agent: idleAgent },
           },
         ],
       },
@@ -1771,15 +1766,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
       activity: "unknown",
       paused: null,
     },
-    lastKnownAgent: {
-      observedAt: baselineAt,
-      agent: {
-        id: agentId,
-        connection: "connected",
-        activity: "idle",
-        paused: false,
-      },
-    },
+    lastKnownAgent: { observedAt: baselineAt, agent: idleAgent },
   });
 
   // 4. Bunny fails while Buildkite recovers: pool status is unknown and provider-stale fires,
@@ -1797,17 +1784,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
     lastKnownRunners: [
       {
         id: "runner-a",
-        pods: [
-          {
-            id: "pod-1",
-            agent: {
-              id: agentId,
-              connection: "connected",
-              activity: "idle",
-              paused: false,
-            },
-          },
-        ],
+        pods: [{ id: "pod-1", agent: idleAgent }],
       },
     ],
   });
@@ -1938,9 +1915,7 @@ test("a rolling queue observes only the right registration for each app and keep
 });
 
 test("shares queue and status reads across visible pools with separate ownership", async () => {
-  const { get, providers, calls } = await readerFixture({
-    grants: "1234:read-only:*",
-  });
+  const { get, providers, calls } = await readerFixture(everyPoolViewer);
   providers.agents = async () => {
     if (calls.agents > 1) throw new ProviderError("unavailable");
     return [registration()];
@@ -1957,9 +1932,8 @@ test("shares queue and status reads across visible pools with separate ownership
 });
 
 test("pool details use fresh shared queue data with cached Bunny observations", async () => {
-  const { get, providers, calls, advance } = await readerFixture({
-    grants: "1234:read-only:*",
-  });
+  const { get, providers, calls, advance } =
+    await readerFixture(everyPoolViewer);
 
   expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
   advance(9_000);
@@ -1984,9 +1958,8 @@ test("pool details use fresh shared queue data with cached Bunny observations", 
 });
 
 test("refreshes managed pod status and job from the queue without rereading Bunny", async () => {
-  const { get, providers, calls, advance } = await readerFixture({
-    grants: "1234:read-only:*",
-  });
+  const { get, providers, calls, advance } =
+    await readerFixture(everyPoolViewer);
   const healthy = await providers.status();
   providers.status = async () => ({
     ...healthy,
@@ -2031,9 +2004,8 @@ test("refreshes managed pod status and job from the queue without rereading Bunn
 });
 
 test("reconciles a missing known registration while Bunny is still cached", async () => {
-  const { get, providers, calls, advance } = await readerFixture({
-    grants: "1234:read-only:*",
-  });
+  const { get, providers, calls, advance } =
+    await readerFixture(everyPoolViewer);
   await get("/v1/pools/pool-b");
 
   advance(9_000);
@@ -2067,9 +2039,8 @@ test("reconciles a missing known registration while Bunny is still cached", asyn
 });
 
 test("remembers a new cached match even while a different direct lookup stalls", async () => {
-  const { get, providers, calls, advance } = await readerFixture({
-    grants: "1234:read-only:*",
-  });
+  const { get, providers, calls, advance } =
+    await readerFixture(everyPoolViewer);
   const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const first = registration();
   const second = registration({ id: secondId, bunnyPodId: "pod-2" });
@@ -2105,9 +2076,8 @@ test("remembers a new cached match even while a different direct lookup stalls",
 test.each([true, false])(
   "isolates a direct lookup after its queue snapshot is replaced (connected: %s)",
   async (connected) => {
-    const { get, providers, calls, advance } = await readerFixture({
-      grants: "1234:read-only:*",
-    });
+    const { get, providers, calls, advance } =
+      await readerFixture(everyPoolViewer);
     expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
 
     advance(10_000);
@@ -2152,9 +2122,8 @@ test.each([true, false])(
 test.each([false, true])(
   "remembers the latest list match after Bunny and queue refreshes overlap (known ID: %s)",
   async (hasKnownId) => {
-    const { get, providers, calls, advance } = await readerFixture({
-      grants: "1234:read-only:*",
-    });
+    const { get, providers, calls, advance } =
+      await readerFixture(everyPoolViewer);
     const latestId = hasKnownId
       ? "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
       : agentId;
@@ -2208,9 +2177,8 @@ test.each([false, true])(
 test.each(["disconnected", "not-found", "unavailable"])(
   "orders overlapping direct evidence when the newer lookup is %s",
   async (newerOutcome) => {
-    const { get, providers, calls, advance } = await readerFixture({
-      grants: "1234:read-only:*",
-    });
+    const { get, providers, calls, advance } =
+      await readerFixture(everyPoolViewer);
     const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const second = registration({ id: secondId, bunnyPodId: "pod-2" });
     const hardware = overview();
@@ -2568,9 +2536,7 @@ function delayNextPoolRead(parts: ManagerParts) {
 }
 
 test("a delayed detail read cannot restore a pool removed by a newer full listing", async () => {
-  const { send, observe, parts, calls } = await seededFixture({
-    grants: "1234:read-only:*",
-  });
+  const { send, observe, parts, calls } = await seededFixture(everyPoolViewer);
   const session = await signIn(send);
   const get = (path: string) => send(path, { headers: { Cookie: session } });
   expect((await get("/v1/pools/pool-b")).status).toBe(200);
@@ -2589,9 +2555,7 @@ test("a delayed detail read cannot restore a pool removed by a newer full listin
 });
 
 test("a delayed detail read cannot restore a pool omitted by a newer detail read", async () => {
-  const { send, observe, parts, calls } = await seededFixture({
-    grants: "1234:read-only:*",
-  });
+  const { send, observe, parts, calls } = await seededFixture(everyPoolViewer);
   const session = await signIn(send);
   const get = () => send("/v1/pools/pool-b", { headers: { Cookie: session } });
   observe.run(
@@ -2798,6 +2762,7 @@ async function signedIn(send: Send) {
     (path: string, body: unknown, status = 200, extra?: Extra) =>
       bodyOf(send(path, init(body, method, extra)), path, status);
   const post = write("POST");
+  const put = write("PUT");
   /** Submit a pool operation under this idempotency key. */
   const operate = (pool: string, body: object, key: string, status = 202) =>
     post(`/v1/pools/${pool}/operations`, body, status, {
@@ -2808,8 +2773,14 @@ async function signedIn(send: Send) {
     ...user,
     init,
     post,
-    put: write("PUT"),
+    put,
     delete: write("DELETE"),
+    /** Create `newPool` with these changes. */
+    createPool: (changes: object, status = 201) =>
+      post("/v1/pools", { ...newPool, ...changes }, status),
+    /** Save these changes to a pool's configuration. */
+    configure: (pool: string, changes: object, status?: number) =>
+      put(`/v1/pools/${pool}/configuration`, changes, status),
     operate,
     scale: (pool: string, request: Scale, key: string, status?: number) =>
       operate(pool, { action: "scale", ...request }, key, status),
@@ -2859,11 +2830,7 @@ const refusesConfiguration =
   (user: Awaited<ReturnType<typeof signedIn>>) =>
   async (change: object, field: string) =>
     expect(
-      await user.put(
-        "/v1/pools/pool-b/configuration",
-        { revision: 0, ...change },
-        400,
-      ),
+      await user.configure("pool-b", { revision: 0, ...change }, 400),
     ).toMatchObject({ error: "invalid-field", field });
 
 /** A refusal that names the field to correct. */
@@ -2903,11 +2870,7 @@ const generatedTokenPool = {
 test("pool placement validates the complete region list on create and partial updates", async () => {
   const { f, user } = await adminFixture();
   const create = (additionalRegions: unknown, status = 200) =>
-    user.post(
-      "/v1/pools",
-      { ...newPool, region: " DE ", additionalRegions },
-      status,
-    );
+    user.createPool({ region: " DE ", additionalRegions }, status);
   await Promise.all(
     [
       null,
@@ -3174,8 +3137,8 @@ test("the manager preflights both initial saves and token-only rotations against
     );
   const before = stored();
   const rotate = (status: number) =>
-    user.put(
-      `/v1/pools/${newPool.id}/configuration`,
+    user.configure(
+      newPool.id,
       { revision: 0, agentToken: replacement, confirmedQueueToken: true },
       status,
     );
@@ -3385,20 +3348,12 @@ test("pool setup discovers authorized provider choices and a pinned image withou
   });
   seed(f.observe);
   const save = (additionalRegions: string[], status = 200) =>
-    user.put(
-      "/v1/pools/pool-a/configuration",
-      { revision: 0, additionalRegions },
-      status,
-    );
+    user.configure("pool-a", { revision: 0, additionalRegions }, status);
   expect(await save(["ZZ"], 400)).toMatchObject(
     fieldError("invalid-field", "additionalRegions"),
   );
   expect(
-    await user.post(
-      "/v1/pools",
-      { ...newPool, additionalRegions: ["ZZ"] },
-      400,
-    ),
+    await user.createPool({ additionalRegions: ["ZZ"] }, 400),
   ).toMatchObject(fieldError("invalid-field", "additionalRegions"));
   // A listed region can be temporarily full. Accept its ID from page two.
   await save(["ny"]);
@@ -3549,11 +3504,7 @@ test("shared pool creation claims prevent concurrent token creation and conflict
       ),
       "203.0.113.1",
     );
-  await user.post(
-    "/v1/pools",
-    { ...newPool, id: "rename-me", namePattern: "unrelated-%02d" },
-    201,
-  );
+  await user.createPool({ id: "rename-me", namePattern: "unrelated-%02d" });
   f.observe.run(
     "INSERT INTO pool_creation_claims VALUES (?, 'ci-linux-', 'expired-owner', ?)",
     [newPool.id, f.parts.now!()],
@@ -3943,12 +3894,7 @@ test("an ineligible pool rename reports its store conflict before requesting Bun
     namePattern: string,
     revision = 0,
     status = 200,
-  ) =>
-    user.put(
-      `/v1/pools/${poolId}/configuration`,
-      { revision, namePattern },
-      status,
-    );
+  ) => user.configure(poolId, { revision, namePattern }, status);
   expect(await edit("pool-b", "ci-other-%d", 0, 409)).toEqual({
     error: "prefix-overlap",
   });
@@ -4062,11 +4008,7 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   ).toEqual(fieldError("exceeds-operating-maximum", "runners"));
   // A pool whose name prefix overlaps another's could plan the same app name.
   expect(
-    await user.post(
-      "/v1/pools",
-      { ...newPool, id: "pool-d", namePattern: "ci-linux-1%d" },
-      409,
-    ),
+    await user.createPool({ id: "pool-d", namePattern: "ci-linux-1%d" }, 409),
   ).toEqual(fieldError("name-pattern-overlaps", "namePattern"));
 
   await f.pump.pass();
@@ -4729,17 +4671,13 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
     preflightFetch: provider,
   });
   await user.put("/v1/policies/fleet", fleetLimits(4));
-  await user.post(
-    "/v1/pools",
-    { ...newPool, scalingPolicy: fixedPolicy.policy },
-    201,
-  );
+  await user.createPool({ scalingPolicy: fixedPolicy.policy });
   f.observe
     .run(`INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
     SELECT 'runner-a',pool_id,1,'ci-linux-01','app-a',image_digest,'starting','request-a',1 FROM pools WHERE pool_id='pool-c'`);
   const edit = (changes: object, status = 200) =>
-    user.put(
-      "/v1/pools/pool-c/configuration",
+    user.configure(
+      "pool-c",
       {
         revision: 0,
         agentToken: "fixture-rotated",
@@ -4949,18 +4887,14 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   const { user: managerUser } = await seededUser({
     grants: "1234:manager:pool-a",
   });
-  await managerUser.put(
-    "/v1/pools/pool-a/configuration",
-    { revision: 0, region: "UK" },
-    403,
-  );
-  await managerUser.put(
-    "/v1/pools/pool-a/configuration",
+  await managerUser.configure("pool-a", { revision: 0, region: "UK" }, 403);
+  await managerUser.configure(
+    "pool-a",
     { revision: 0, additionalRegions: ["UK"] },
     403,
   );
-  await managerUser.put(
-    "/v1/pools/pool-a/configuration",
+  await managerUser.configure(
+    "pool-a",
     { revision: 0, queue, rollQueue: true },
     403,
   );
@@ -5231,10 +5165,8 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
   }
   // A queue key the drain can't bind to is refused when the pool is created.
   expect(
-    await user.post(
-      "/v1/pools",
+    await user.createPool(
       {
-        ...newPool,
         id: "pool-dot",
         namePattern: "dot-%02d",
         queueKey: "ci.linux",
@@ -5262,11 +5194,7 @@ test("GitHub routing and Queue scaling work together on creation, policy saves a
   const settings = async () =>
     (await user.get("/v1/pools/pool-c/settings")).settings;
   const route = (revision: number, status = 200) =>
-    user.put(
-      "/v1/pools/pool-c/configuration",
-      { routingBackend: "github", revision },
-      status,
-    );
+    user.configure("pool-c", { routingBackend: "github", revision }, status);
   const save = (revision: number, policy: object, status = 200) =>
     user.put("/v1/pools/pool-c/scaling-policy", { revision, policy }, status);
   await create({ ...github, scalingPolicy: queueScaling }, 201);
@@ -5297,8 +5225,8 @@ test("Queue scaling reserves its Buildkite queue across creation, policy edits a
   const save = (revision: number, policy: object, status = 200) =>
     user.put("/v1/pools/pool-c/scaling-policy", { revision, policy }, status);
   const move = (revision: number, id: string, status = 200) =>
-    user.put(
-      "/v1/pools/pool-d/configuration",
+    user.configure(
+      "pool-d",
       {
         revision,
         queue: {
@@ -5333,11 +5261,7 @@ test("Queue scaling reserves its Buildkite queue across creation, policy edits a
 
 test("Activity reports the agent warning when both agent status and queue metrics fail", async () => {
   const { f, user } = await manualAdmin();
-  await user.post(
-    "/v1/pools",
-    { ...newPool, scalingPolicy: queueScaling },
-    201,
-  );
+  await user.createPool({ scalingPolicy: queueScaling });
   await user.put("/v1/policies/fleet", fleetLimits(4));
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
@@ -5375,11 +5299,7 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
   ).toEqual([]);
 
   expect(
-    await user.post(
-      "/v1/pools",
-      { ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } },
-      201,
-    ),
+    await user.createPool({ scalingPolicy: { ...policy, fixedCount: 1 } }),
   ).toMatchObject({
     poolId: "pool-c",
     scalingPolicy: "saved",
@@ -6985,7 +6905,7 @@ test("a runner can retry a failed pod ownership lookup without waiting for a cac
 });
 
 test("a flood of made-up telemetry tokens is limited before it loads the database", async () => {
-  const f = await seededFixture({ grants: "1234:read-only:*" });
+  const f = await seededFixture(everyPoolViewer);
   const statuses = new Set<number>();
   for (let n = 0; n < 150; n++) {
     const response = await f.send("/v1/telemetry", {
@@ -8125,10 +8045,8 @@ test("validation retains a verified app allocation when the Bunny account ceilin
   });
 
   expect(
-    await user.post(
-      "/v1/pools",
+    await user.createPool(
       {
-        ...newPool,
         runnerResources: { limits: { cpuMillis: 1_001 }, overrides: [] },
       },
       400,
@@ -8145,21 +8063,13 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
     },
   });
   const create = (limits: object, status = 200) =>
-    user.post(
-      "/v1/pools",
-      { ...newPool, runnerResources: { limits, overrides: [] } },
-      status,
-    );
+    user.createPool({ runnerResources: { limits, overrides: [] } }, status);
   const request = {
     limits: {},
     overrides: [{ slot: 1, cpuMillis: 2_000, memoryMiB: 8_192 }],
   };
   const edit = (revision: number, status = 200) =>
-    user.put(
-      `/v1/pools/${newPool.id}/configuration`,
-      { runnerResources: request, revision },
-      status,
-    );
+    user.configure(newPool.id, { runnerResources: request, revision }, status);
 
   await create({ cpuMillis: 1_001 }, 400);
   await create({ memoryMiB: 4_097 }, 400);
@@ -9265,7 +9175,7 @@ test("GET /v1/fleet combines pools, control facts, capacity, and archived pools 
 });
 
 test("stalled Buildkite or Bunny reads serve last-good stale snapshot with age and deduplicate background refresh per queue", async () => {
-  const f = await readerFixture({ grants: "1234:read-only:*" });
+  const f = await readerFixture(everyPoolViewer);
   // 1. First read populates the last-good observation per pool and queue.
   const firstBody = await f.fleet();
   expect(firstBody.pools[0].status).toBe("observed");
@@ -9687,26 +9597,13 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
   });
 
   // Creating a pool persists runnerResources.maxRunnersPerPod without any new SQLite migration, and PUT updates/clears it.
-  await user.post(
-    "/v1/pools",
-    {
-      ...newPool,
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-        maxRunnersPerPod: 2,
-      },
-    },
-    201,
-  );
+  await user.createPool({
+    runnerResources: { ...resources(2_000, 8_192), maxRunnersPerPod: 2 },
+  });
   expect(await user.get(`/v1/pools/${newPool.id}/configuration`)).toMatchObject(
     {
       configuration: {
-        runnerResources: {
-          limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          overrides: [],
-          maxRunnersPerPod: 2,
-        },
+        runnerResources: { ...resources(2_000, 8_192), maxRunnersPerPod: 2 },
       },
       maxReplicasPerAppPerRegion: 10,
     },
@@ -9714,15 +9611,11 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
 
   // Rejects invalid maxRunnersPerPod (0).
   expect(
-    await user.put(
-      `/v1/pools/${newPool.id}/configuration`,
+    await user.configure(
+      newPool.id,
       {
         revision: 0,
-        runnerResources: {
-          limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          overrides: [],
-          maxRunnersPerPod: 0,
-        },
+        runnerResources: { ...resources(2_000, 8_192), maxRunnersPerPod: 0 },
       },
       400,
     ),
@@ -9732,22 +9625,14 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
 
   // Updating maxRunnersPerPod persists cleanly.
   expect(
-    await user.put(`/v1/pools/${newPool.id}/configuration`, {
+    await user.configure(newPool.id, {
       revision: 0,
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-        maxRunnersPerPod: 1,
-      },
+      runnerResources: { ...resources(2_000, 8_192), maxRunnersPerPod: 1 },
     }),
   ).toMatchObject({
     configuration: {
       revision: 1,
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-        maxRunnersPerPod: 1,
-      },
+      runnerResources: { ...resources(2_000, 8_192), maxRunnersPerPod: 1 },
     },
     maxReplicasPerAppPerRegion: 10,
   });
@@ -9780,20 +9665,15 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
 
   // Fleet allows 20 runners across 10 apps; pool requests 10 Standard runners (2 vCPU / 8 GiB) with Fixed=10.
   await user.put("/v1/policies/fleet", fleetLimits(20));
-  await user.post(
-    "/v1/pools",
-    {
-      ...newPool,
-      id: "pool-packed",
-      namePattern: "packed-%02d",
-      adminCeiling: 10,
-      runnerResources: resources(2_000, 8_192),
-      scalingPolicy: fixedScaling(10, 0),
-      // An older dashboard may still send this. The manager ignores it.
-      imageVariant: "rust",
-    },
-    201,
-  );
+  await user.createPool({
+    id: "pool-packed",
+    namePattern: "packed-%02d",
+    adminCeiling: 10,
+    runnerResources: resources(2_000, 8_192),
+    scalingPolicy: fixedScaling(10, 0),
+    // An older dashboard may still send this. The manager ignores it.
+    imageVariant: "rust",
+  });
   const [packed] = (await user.get("/v1/fleet")).pools;
   expect(packed.id).toBe("pool-packed");
   expect(packed).not.toHaveProperty("imageVariant");
@@ -10459,7 +10339,9 @@ async function webhookFixture(
       },
     });
   };
-  return { ...f, post };
+  const deliverJob = (...job: Parameters<typeof jobPayload>) =>
+    post("workflow_job", jobPayload(...job));
+  return { ...f, post, deliverJob };
 }
 
 test("a GitHub-only manager refuses existing Buildkite and shared pools before serving work", async () => {
@@ -10520,8 +10402,8 @@ test("a GitHub-only manager rejects token and queue edits on a stored Buildkite 
   const { clusterId, queueId, queueKey, agentToken } = newPool;
   for (const queue of [undefined, { clusterId, queueId, queueKey }]) {
     expect(
-      await user.put(
-        "/v1/pools/pool-b/configuration",
+      await user.configure(
+        "pool-b",
         { revision: 0, agentToken, queue, confirmedQueueToken: true },
         409,
       ),
@@ -10592,8 +10474,8 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     201,
   );
   expect(
-    await user.put(
-      "/v1/pools/pool-c/configuration",
+    await user.configure(
+      "pool-c",
       {
         revision: 0,
         routingBackend: "shared",
@@ -11236,17 +11118,11 @@ test("GitHub poll repairs dropped deliveries and revisits jobs behind unchanged 
   expect(f.readColumn("SELECT next_at FROM github_poll_budget")).toEqual([
     f.parts.now!() - 60_000 + 1500,
   ]);
-  await f.post(
-    "workflow_job",
-    jobPayload("in_progress", {
-      started_at: "2027-01-15T07:59:00Z",
-      runner_name: "stale",
-    }),
-  );
-  await f.post(
-    "workflow_job",
-    jobPayload("completed", { run_attempt: 1, conclusion: "failure" }),
-  );
+  await f.deliverJob("in_progress", {
+    started_at: "2027-01-15T07:59:00Z",
+    runner_name: "stale",
+  });
+  await f.deliverJob("completed", { run_attempt: 1, conclusion: "failure" });
   expect(rows()).toEqual([
     expect.objectContaining({
       job_id: 123,
@@ -11262,13 +11138,10 @@ test("GitHub poll repairs dropped deliveries and revisits jobs behind unchanged 
   cycle++;
   await renewFor(f, 60);
   expect(urls.at(-1)).toBe("/repos/team/app/actions/jobs/123");
-  await f.post(
-    "workflow_job",
-    jobPayload("completed", {
-      completed_at: "2027-01-15T08:00:44Z",
-      conclusion: "failure",
-    }),
-  );
+  await f.deliverJob("completed", {
+    completed_at: "2027-01-15T08:00:44Z",
+    conclusion: "failure",
+  });
   await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
   expect(rows()[0]).toMatchObject({
     job_id: 123,
@@ -11537,10 +11410,7 @@ test("GitHub poll checks overdue jobs before expiry and accepts delayed starts o
   await f.post("workflow_job", jobPayload("queued", { id: 124, created_at }));
   expect(rows()[1]).toEqual({ status: "completed", conclusion: "expired" });
   for (const id of [123, 124])
-    await f.post(
-      "workflow_job",
-      jobPayload("in_progress", { id, created_at, started_at }),
-    );
+    await f.deliverJob("in_progress", { id, created_at, started_at });
   expect(rows()).toEqual([
     { status: "completed", conclusion: "cancelled" },
     { status: "in_progress", conclusion: null },
@@ -11872,15 +11742,12 @@ async function dispatchFixture(
     action = "queued",
     fields: object = {},
   ) => {
-    const result = await f.post(
-      "workflow_job",
-      jobPayload(action, {
-        id,
-        labels,
-        created_at: new Date(f.parts.now!() - 5000 + id).toISOString(),
-        ...fields,
-      }),
-    );
+    const result = await f.deliverJob(action, {
+      id,
+      labels,
+      created_at: new Date(f.parts.now!() - 5000 + id).toISOString(),
+      ...fields,
+    });
     expect(result.status).toBe(204);
     await f.githubApp.processPending();
   };
@@ -13105,6 +12972,16 @@ async function runsFixture(
   return f;
 }
 
+/** Deliver a queued job of this run. The job's ID is the run's plus 100. */
+async function queueRun(
+  f: Awaited<ReturnType<typeof webhookFixture>>,
+  run: number,
+  labels = runnerLabels,
+) {
+  const job = { id: run + 100, run_id: run, labels };
+  expect((await f.deliverJob("queued", job)).status).toBe(204);
+}
+
 const commentDispatchCases: [string, number | null, number | null][] = [
   ["a linked base PR", 2, 0],
   ["a linked fork PR", 3, 1],
@@ -13140,19 +13017,7 @@ test.each(commentDispatchCases)(
       if (url.endsWith("/collaborators/owner"))
         return new Response(null, { status: 204 });
     });
-    const replies = await Promise.all(
-      runs.map(({ id }) =>
-        f.post(
-          "workflow_job",
-          jobPayload("queued", {
-            id: id + 100,
-            run_id: id,
-            labels: runnerLabels,
-          }),
-        ),
-      ),
-    );
-    expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+    await Promise.all(runs.map(({ id }) => queueRun(f, id)));
     await f.githubApp.processPending();
 
     const allowed = expectedFork === 0 ? 1 : 0;
@@ -13223,19 +13088,7 @@ test("GitHub run lookups keep the linked pull request and head repository for jo
     return Response.json({ run_attempt: 2, repository: { id: 2 }, ...run });
   });
   seed(f.observe, "shared");
-  const replies = await Promise.all(
-    runs.map(({ id }) =>
-      f.post(
-        "workflow_job",
-        jobPayload("queued", {
-          id: id + 100,
-          run_id: id,
-          labels: runnerLabels,
-        }),
-      ),
-    ),
-  );
-  expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+  await Promise.all(runs.map(({ id }) => queueRun(f, id)));
   await f.githubApp.processPending();
   expect(
     f.readRows(
@@ -13309,22 +13162,10 @@ test.each(issueLabelCases)(
         });
       }
     });
-    const replies = await Promise.all(
-      [
-        [456, issueLabels],
-        [457, []],
-      ].map(([id, extra]) =>
-        f.post(
-          "workflow_job",
-          jobPayload("queued", {
-            id: Number(id) + 100,
-            run_id: id,
-            labels: [...runnerLabels, ...(extra as string[])],
-          }),
-        ),
-      ),
-    );
-    expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+    await Promise.all([
+      queueRun(f, 456, [...runnerLabels, ...issueLabels]),
+      queueRun(f, 457),
+    ]);
     await f.githubApp.processPending();
 
     expect(lookups).toEqual(
@@ -13482,12 +13323,7 @@ test("GitHub policy uses the comment or review author and the pull author, never
     });
   });
   seed(f.observe, "shared");
-  for (let i = 0; i < records.length; i++) {
-    const fields = { id: 200 + i, run_id: 100 + i, labels: runnerLabels };
-    expect(
-      (await f.post("workflow_job", jobPayload("queued", fields))).status,
-    ).toBe(204);
-  }
+  for (let i = 0; i < records.length; i++) await queueRun(f, 100 + i);
   await f.githubApp.processPending();
   expect(
     f.readRows(
@@ -13611,10 +13447,7 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
       "pool-a",
       "routing_backend = 'shared', fork_policy = 'require-approval'",
     );
-    await f.post(
-      "workflow_job",
-      jobPayload("queued", { labels: runnerLabels }),
-    );
+    await f.deliverJob("queued", { labels: runnerLabels });
     await f.githubApp.processPending();
     const editor = await signedIn(f.send);
     const list = await editor.get(heldPath);
@@ -13709,8 +13542,7 @@ test("GitHub policy verifies the exact fork PR when the run omits links and reje
   });
   seed(f.observe, "shared");
   const post = async (run: number) => {
-    const fields = { id: run + 100, run_id: run, labels: runnerLabels };
-    await f.post("workflow_job", jobPayload("queued", fields));
+    await queueRun(f, run);
     await f.githubApp.processPending();
   };
   await post(100);
@@ -13895,8 +13727,7 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   });
   seed(f.observe, "shared");
   for (let i = 0; i < results.length; i++) {
-    const fields = { id: 200 + i, run_id: 100 + i, labels: runnerLabels };
-    await f.post("workflow_job", jobPayload("queued", fields));
+    await queueRun(f, 100 + i);
     await f.githubApp.processPending();
   }
   expect(
