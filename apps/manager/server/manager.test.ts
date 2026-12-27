@@ -2710,9 +2710,11 @@ async function signedInReader(send: Send) {
   const headers = { Cookie: await signIn(send) };
   const get = (path: string, status = 200) =>
     bodyOf(send(path, { headers }), path, status);
+  /** The body as sent, to prove that it holds no secret. */
+  const getText = (path: string) => textOf(send(path, { headers }), path, 200);
   const alertKinds = async (): Promise<string[]> =>
     (await get("/v1/alerts")).alerts.map(({ kind }: { kind: string }) => kind);
-  return { headers, get, alertKinds };
+  return { headers, get, getText, alertKinds };
 }
 
 /** A seeded manager and the reads of its signed-in user. */
@@ -2730,7 +2732,7 @@ function withoutCsrf<Init extends { headers: object }>(request: Init) {
   return request;
 }
 
-async function bodyOf(
+async function textOf(
   request: Response | Promise<Response>,
   path: string,
   status: number,
@@ -2738,6 +2740,11 @@ async function bodyOf(
   const response = await request;
   const text = await response.text();
   expect(response.status, `${path}: ${text}`).toBe(status);
+  return text;
+}
+
+async function bodyOf(...answer: Parameters<typeof textOf>) {
+  const text = await textOf(...answer);
   return text ? JSON.parse(text) : null;
 }
 
@@ -2763,6 +2770,13 @@ async function signedIn(send: Send) {
       bodyOf(send(path, init(body, method, extra)), path, status);
   const post = write("POST");
   const put = write("PUT");
+  /** Write and answer with the body as sent, to prove that it holds no secret. */
+  const writeText = (
+    method: string,
+    path: string,
+    body: object,
+    status = 200,
+  ) => textOf(send(path, init(body, method)), path, status);
   /** Submit a pool operation under this idempotency key. */
   const operate = (pool: string, body: object, key: string, status = 202) =>
     post(`/v1/pools/${pool}/operations`, body, status, {
@@ -2774,6 +2788,7 @@ async function signedIn(send: Send) {
     init,
     post,
     put,
+    writeText,
     delete: write("DELETE"),
     /** Create `newPool` with these changes. */
     createPool: (changes: object, status = 201) =>
@@ -3124,12 +3139,12 @@ test("the manager preflights both initial saves and token-only rotations against
       throw new Error("Unexpected request");
     },
   });
-  const created = await user.post("/v1/pools", newPool, 201);
-  expect(created.agentTokenPreflight).toEqual({
+  const created = await user.writeText("POST", "/v1/pools", newPool, 201);
+  expect(JSON.parse(created).agentTokenPreflight).toEqual({
     status: "verified",
     warnings: [],
   });
-  expect(JSON.stringify(created)).not.toContain(newPool.agentToken);
+  expect(created).not.toContain(newPool.agentToken);
   const stored = () =>
     f.readRow(
       "SELECT revision, encrypted_agent_token AS sealed FROM pools WHERE pool_id = ?",
@@ -3137,15 +3152,16 @@ test("the manager preflights both initial saves and token-only rotations against
     );
   const before = stored();
   const rotate = (status: number) =>
-    user.configure(
-      newPool.id,
+    user.writeText(
+      "PUT",
+      `/v1/pools/${newPool.id}/configuration`,
       { revision: 0, agentToken: replacement, confirmedQueueToken: true },
       status,
     );
   presentedToken = replacement;
   identityQueueId = crypto.randomUUID();
   scopeForbidden = true;
-  expect(await rotate(422)).toMatchObject(
+  expect(JSON.parse(await rotate(422))).toMatchObject(
     fieldError("agent-token-queue-mismatch", "agentToken"),
   );
   expect(stored()).toEqual(before);
@@ -3156,13 +3172,13 @@ test("the manager preflights both initial saves and token-only rotations against
   requests.length = 0;
   identityStatus = 503;
   const rotated = await rotate(200);
-  expect(rotated.agentTokenPreflight).toMatchObject({
+  expect(JSON.parse(rotated).agentTokenPreflight).toMatchObject({
     status: "unverified",
     warnings: expect.arrayContaining([
       expect.stringContaining("before scaling out"),
     ]),
   });
-  expect(JSON.stringify(rotated)).not.toContain(replacement);
+  expect(rotated).not.toContain(replacement);
   expect(requests).toContain(queuePath);
   expect(stored()).toMatchObject({ revision: 1 });
   expect(stored()).not.toEqual(before);
@@ -8313,7 +8329,7 @@ test("pool configuration API validates and persists extra containers and persist
 
   // Valid multi-container + volume layout persists encrypted at rest, never returns plaintext secrets, and preserves secrets across edits.
   const secretPassword = "pg-super-secret-value-98765";
-  const saved = await user.put(config, {
+  const saved = await user.writeText("PUT", config, {
     revision: 0,
     runnerResources: resources(2_000, 8_192),
     extraContainers: [
@@ -8333,9 +8349,8 @@ test("pool configuration API validates and persists extra containers and persist
     ],
     volumes: [{ name: "pgdata", sizeGb: 20 }],
   });
-  const savedBodyText = JSON.stringify(saved);
-  expect(savedBodyText).not.toContain(secretPassword);
-  expect(saved).toMatchObject({
+  expect(saved).not.toContain(secretPassword);
+  expect(JSON.parse(saved)).toMatchObject({
     configuration: {
       revision: 1,
       extraContainers: [
@@ -8368,17 +8383,15 @@ test("pool configuration API validates and persists extra containers and persist
     expect(row.json).not.toContain(secretPassword);
     expect(row.json).not.toContain("v1:");
   }
-  const getConfigText = await (
-    await f.send(config, { headers: user.headers })
-  ).text();
+  const getConfigText = await user.getText(config);
   expect(getConfigText).not.toContain(secretPassword);
   expect(getConfigText).not.toContain("v1:");
-  const fleetText = JSON.stringify(await user.get("/v1/fleet"));
+  const fleetText = await user.getText("/v1/fleet");
   expect(fleetText).not.toContain(secretPassword);
   expect(fleetText).not.toContain("v1:");
 
   // Editing container CPU/memory with keepEnvironmentKeys preserves the encrypted secret value without re-entering it.
-  const edited = await user.put(config, {
+  const edited = await user.writeText("PUT", config, {
     revision: 1,
     extraContainers: [
       {
@@ -8394,7 +8407,7 @@ test("pool configuration API validates and persists extra containers and persist
       },
     ],
   });
-  expect(JSON.stringify(edited)).not.toContain(secretPassword);
+  expect(edited).not.toContain(secretPassword);
   const updatedRow = f.readRow(
     "SELECT extra_containers_json AS json FROM pools WHERE pool_id = 'pool-b'",
   ) as { json: string };
@@ -9331,7 +9344,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     "-----BEGIN PRIVATE KEY-----\nTOP-SECRET-BUILDKIT-KEY-42\n-----END PRIVATE KEY-----";
   const secretCert =
     "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-42\n-----END CERTIFICATE-----";
-  const saved = await user.put(config, {
+  const saved = await user.writeText("PUT", config, {
     revision: 0,
     remoteBuilder: {
       dockerHost: "tcp://docker-builder.internal:2376",
@@ -9343,11 +9356,10 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
       },
     },
   });
-  const saveText = JSON.stringify(saved);
-  expect(saveText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
-  expect(saveText).not.toContain("BUILDKIT-CLIENT-CERT-42");
-  expect(saveText).not.toContain("v1:");
-  expect(saved).toMatchObject({
+  expect(saved).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(saved).not.toContain("BUILDKIT-CLIENT-CERT-42");
+  expect(saved).not.toContain("v1:");
+  expect(JSON.parse(saved)).toMatchObject({
     configuration: {
       revision: 1,
       remoteBuilder: {
@@ -9384,10 +9396,10 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     expect(row.json).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
     expect(row.json).not.toContain("v1:");
   }
-  const getConfigText = JSON.stringify(await user.get(config));
+  const getConfigText = await user.getText(config);
   expect(getConfigText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
   expect(getConfigText).not.toContain("v1:");
-  const fleetText = JSON.stringify(await user.get("/v1/fleet"));
+  const fleetText = await user.getText("/v1/fleet");
   expect(fleetText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
   expect(fleetText).not.toContain("v1:");
   expect(
@@ -9414,7 +9426,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   // Editing remoteBuilder with keepCredentialKeys preserves existing encrypted key while rotating cert and updating endpoint.
   const rotatedCert =
     "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-ROTATED\n-----END CERTIFICATE-----";
-  const edited = await user.put(config, {
+  const edited = await user.writeText("PUT", config, {
     revision: 2,
     remoteBuilder: {
       dockerHost: "tcp://docker-builder-v2.internal:2376",
@@ -9423,9 +9435,8 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
       credentials: { BUILDKIT_TLS_CERT: rotatedCert },
     },
   });
-  const editText = JSON.stringify(edited);
-  expect(editText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
-  expect(editText).not.toContain("BUILDKIT-CLIENT-CERT-ROTATED");
+  expect(edited).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(edited).not.toContain("BUILDKIT-CLIENT-CERT-ROTATED");
 
   // Scale pool-b to 1 runner via manager API + pump and confirm createRunnerApp receives DOCKER_HOST, BUILDKIT_HOST, and decrypted credentials.
   await user.scale(
