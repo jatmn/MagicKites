@@ -9,6 +9,9 @@ import {
   type RunnerAppRequest,
 } from "./bunny.ts";
 import { ProviderWriteError, type ProviderFetch } from "./http.ts";
+import { localProvider, stopLocalProviders } from "./tests/local-provider.ts";
+
+afterEach(stopLocalProviders);
 
 interface Seen {
   method: string;
@@ -17,41 +20,19 @@ interface Seen {
   body: unknown;
 }
 
-let server: ReturnType<typeof Bun.serve> | undefined;
-
-afterEach(async () => {
-  await server?.stop(true);
-  server = undefined;
-});
-
 function fixture(respond: (seen: Seen) => Response | Promise<Response>) {
   const seen: Seen[] = [];
-  server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 0,
-    async fetch(request) {
-      const text = await request.text();
-      const entry = {
-        method: request.method,
-        url: request.headers.get("X-Original-Url")!,
-        headers: request.headers,
-        body: text ? JSON.parse(text) : undefined,
-      };
-      seen.push(entry);
-      return respond(entry);
-    },
+  const fetch = localProvider(async (request) => {
+    const text = await request.text();
+    const entry = {
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body: text ? JSON.parse(text) : undefined,
+    };
+    seen.push(entry);
+    return respond(entry);
   });
-  const local = server;
-  // Send the fixed provider URL to the local fixture and keep the original for assertions.
-  const fetch: ProviderFetch = (url, init) => {
-    const headers = new Headers(init.headers);
-    headers.set("X-Original-Url", url.href);
-    return globalThis.fetch(new URL(url.pathname + url.search, local.url), {
-      ...init,
-      headers,
-    });
-  };
   return { seen, fetch };
 }
 

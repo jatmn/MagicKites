@@ -1,45 +1,33 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import {
   BunnyClient,
   isBunnyContainerReady,
   probeBunnyPermissions,
 } from "./bunny.ts";
+import { localProvider, stopLocalProviders } from "./tests/local-provider.ts";
+
+afterEach(stopLocalProviders);
 
 const fixtureKey = "fixture-access-key";
 const bucket = "2026-11-28T12:00:00Z";
 const range = { from: new Date(bucket), to: new Date("2026-11-28T12:01:00Z") };
 
-async function withBunny(
-  handle: (url: URL) => Response,
-  exercise: (client: BunnyClient, requested: URL[]) => Promise<void>,
-) {
+/** A client whose reads reach `handle`, and the URLs it asked for. */
+function bunnyFixture(handle: (url: URL) => Response) {
   const requested: URL[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      if (
-        request.method !== "GET" ||
-        request.headers.get("AccessKey") !== fixtureKey
-      ) {
-        return Response.json({ error: "bad request" }, { status: 400 });
-      }
-      return handle(new URL(request.url));
+  const serve = localProvider((request) =>
+    request.method === "GET" && request.headers.get("AccessKey") === fixtureKey
+      ? handle(new URL(request.url))
+      : Response.json({ error: "bad request" }, { status: 400 }),
+  );
+  const client = new BunnyClient({
+    accessKey: fixtureKey,
+    fetch(url, init) {
+      requested.push(new URL(url));
+      return serve(url, init);
     },
   });
-
-  try {
-    const client = new BunnyClient({
-      accessKey: fixtureKey,
-      fetch(url, init) {
-        requested.push(new URL(url));
-        return fetch(new URL(url.pathname + url.search, server.url), init);
-      },
-    });
-    await exercise(client, requested);
-  } finally {
-    await server.stop(true);
-  }
+  return { client, requested };
 }
 
 const expectFailure = (read: Promise<unknown>, failure: object) =>
@@ -88,27 +76,23 @@ test("release discovery follows tag cursors and reports incomplete lists without
 
 test("lists all app pages, forwarding the opaque response cursor as a query parameter", async () => {
   const cursor = "a+/==";
-  await withBunny(
-    (url) => {
-      const next = url.searchParams.get("nextCursor");
-      if (next === null) {
-        return Response.json({
-          items: [runnerApp],
-          meta: { totalItems: 2 },
-          cursor,
-        });
-      }
-      expect(next).toBe(cursor);
-      return Response.json({ items: [unmanagedApp], cursor: null });
-    },
-    async (client, requested) => {
-      expect(await client.listApps()).toEqual([runnerApp, unmanagedApp]);
-      expect(requested.map((url) => url.origin + url.pathname)).toEqual([
-        "https://api.bunny.net/mc/apps",
-        "https://api.bunny.net/mc/apps",
-      ]);
-    },
-  );
+  const { client, requested } = bunnyFixture((url) => {
+    const next = url.searchParams.get("nextCursor");
+    if (next === null) {
+      return Response.json({
+        items: [runnerApp],
+        meta: { totalItems: 2 },
+        cursor,
+      });
+    }
+    expect(next).toBe(cursor);
+    return Response.json({ items: [unmanagedApp], cursor: null });
+  });
+  expect(await client.listApps()).toEqual([runnerApp, unmanagedApp]);
+  expect(requested.map((url) => url.origin + url.pathname)).toEqual([
+    "https://api.bunny.net/mc/apps",
+    "https://api.bunny.net/mc/apps",
+  ]);
 });
 
 test.each([
@@ -131,25 +115,21 @@ test.each([
     ],
   ],
 ])("rejects %s", async (_case, pages) => {
-  await withBunny(
-    (url) => Response.json(pages[url.searchParams.has("nextCursor") ? 1 : 0]),
-    async (client, requested) => {
-      await expectFailure(client.listApps(), invalidResponse);
-      expect(requested).toHaveLength(pages.length);
-    },
+  const { client, requested } = bunnyFixture((url) =>
+    Response.json(pages[url.searchParams.has("nextCursor") ? 1 : 0]),
   );
+  await expectFailure(client.listApps(), invalidResponse);
+  expect(requested).toHaveLength(pages.length);
 });
 
 test("requires a matching total when the app cursor is omitted", async () => {
   let meta: { totalItems: number } | undefined;
-  await withBunny(
-    () => Response.json({ items: [runnerApp], meta }),
-    async (client) => {
-      await expectFailure(client.listApps(), invalidResponse);
-      meta = { totalItems: 1 };
-      expect(await client.listApps()).toEqual([runnerApp]);
-    },
+  const { client } = bunnyFixture(() =>
+    Response.json({ items: [runnerApp], meta }),
   );
+  await expectFailure(client.listApps(), invalidResponse);
+  meta = { totalItems: 1 };
+  expect(await client.listApps()).toEqual([runnerApp]);
 });
 
 test("rejects a missing Bunny access key during construction", () => {
@@ -165,267 +145,244 @@ test("projects app identity and image without retaining provider environment or 
     image: "ghcr.io/example/runner:0.1.0",
     imageDigest: `sha256:${"a".repeat(64)}`,
   };
-  await withBunny(
-    (url) => {
-      expect(url.pathname).toBe("/mc/apps/runner-a");
-      return Response.json({
-        id: "runner-a",
-        name: "ci-linux-01",
-        status: "active",
-        containerTemplates: [
-          {
-            ...container,
-            environmentVariables: [
-              { name: "BUILDKITE_AGENT_TOKEN", value: "fixture-secret" },
-            ],
-          },
-        ],
-        containerInstances: [{ podId: "pod-a", nodeIpAddress: "192.0.2.10" }],
-      });
-    },
-    async (client) => {
-      expect(await client.getApp("runner-a")).toEqual({
-        id: "runner-a",
-        name: "ci-linux-01",
-        status: "active",
-        containers: [container],
-      });
-    },
-  );
+  const { client } = bunnyFixture((url) => {
+    expect(url.pathname).toBe("/mc/apps/runner-a");
+    return Response.json({
+      id: "runner-a",
+      name: "ci-linux-01",
+      status: "active",
+      containerTemplates: [
+        {
+          ...container,
+          environmentVariables: [
+            { name: "BUILDKITE_AGENT_TOKEN", value: "fixture-secret" },
+          ],
+        },
+      ],
+      containerInstances: [{ podId: "pod-a", nodeIpAddress: "192.0.2.10" }],
+    });
+  });
+  expect(await client.getApp("runner-a")).toEqual({
+    id: "runner-a",
+    name: "ci-linux-01",
+    status: "active",
+    containers: [container],
+  });
 });
 
 test("rejects an app identity mismatch and invalid path segment", async () => {
-  await withBunny(
-    () => Response.json({ ...runnerApp, containerTemplates: [] }),
-    async (client, requested) => {
-      await expectFailure(client.getApp("runner-a"), invalidResponse);
-      await expectFailure(client.getOverview(".."), invalidRequest);
-      expect(requested).toHaveLength(1);
-    },
+  const { client, requested } = bunnyFixture(() =>
+    Response.json({ ...runnerApp, containerTemplates: [] }),
   );
+  await expectFailure(client.getApp("runner-a"), invalidResponse);
+  await expectFailure(client.getOverview(".."), invalidRequest);
+  expect(requested).toHaveLength(1);
 });
 
 test("reads overview indicators and keeps missing pod measurements distinct from zero", async () => {
-  await withBunny(
-    (url) => {
-      expect(url.pathname).toBe("/mc/apps/runner-a/overview");
-      return Response.json({
-        status: "active",
-        activeInstances: { indicator: 1 },
-        desiredInstances: 1,
-        limits: { cpuCores: 8, ramBytes: 512_000_000 },
-        regions: [
+  const { client } = bunnyFixture((url) => {
+    expect(url.pathname).toBe("/mc/apps/runner-a/overview");
+    return Response.json({
+      status: "active",
+      activeInstances: { indicator: 1 },
+      desiredInstances: 1,
+      limits: { cpuCores: 8, ramBytes: 512_000_000 },
+      regions: [
+        {
+          region: "DE",
+          status: "progressing",
+          pods: [
+            {
+              name: "pod-a",
+              status: "ready",
+              lastHeartBeat: bucket,
+              cpuUsageCores: 0,
+              ramUsageBytes: null,
+              ephemeralStorageUsageBytes: 10,
+              containers: [
+                {
+                  id: "container-a",
+                  name: "agent",
+                  status: "ready",
+                  numberOfRestarts: 2,
+                  reason: "OOMKilled",
+                  message: "private data",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+  const overview = await client.getOverview("runner-a");
+  expect(JSON.stringify(overview)).not.toContain("private data");
+  expect(overview).toMatchObject({
+    activeInstances: 1,
+    desiredInstances: 1,
+    limits: { cpuCores: 8 },
+    regions: [
+      {
+        region: "DE",
+        status: "progressing",
+        pods: [
           {
-            region: "DE",
-            status: "progressing",
-            pods: [
+            name: "pod-a",
+            lastHeartbeat: bucket,
+            cpuCores: 0,
+            ramBytes: null,
+            ephemeralStorageBytes: 10,
+            containers: [
               {
-                name: "pod-a",
-                status: "ready",
-                lastHeartBeat: bucket,
-                cpuUsageCores: 0,
-                ramUsageBytes: null,
-                ephemeralStorageUsageBytes: 10,
-                containers: [
-                  {
-                    id: "container-a",
-                    name: "agent",
-                    status: "ready",
-                    numberOfRestarts: 2,
-                    reason: "OOMKilled",
-                    message: "private data",
-                  },
-                ],
+                name: "agent",
+                restarts: 2,
+                reason: "OOMKilled",
+                exitCode: null,
               },
             ],
           },
         ],
-      });
-    },
-    async (client) => {
-      const overview = await client.getOverview("runner-a");
-      expect(JSON.stringify(overview)).not.toContain("private data");
-      expect(overview).toMatchObject({
-        activeInstances: 1,
-        desiredInstances: 1,
-        limits: { cpuCores: 8 },
-        regions: [
-          {
-            region: "DE",
-            status: "progressing",
-            pods: [
-              {
-                name: "pod-a",
-                lastHeartbeat: bucket,
-                cpuCores: 0,
-                ramBytes: null,
-                ephemeralStorageBytes: 10,
-                containers: [
-                  {
-                    name: "agent",
-                    restarts: 2,
-                    reason: "OOMKilled",
-                    exitCode: null,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      });
-    },
-  );
+      },
+    ],
+  });
 });
 
 test("overview container readiness strictly honors explicit ready and healthStatus fields over Running status", async () => {
   const running = { status: "Running", numberOfRestarts: 0 };
-  await withBunny(
-    () =>
-      Response.json({
-        status: "Running",
-        activeInstances: { indicator: 1 },
-        desiredInstances: 1,
-        limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30 },
-        regions: [
-          {
-            region: "DE",
-            pods: [
-              {
-                name: "pod-probe",
-                status: "Running",
-                containers: [
-                  { ...running, id: "c1", name: "runner", ready: true },
-                  { ...running, id: "c2", name: "postgres", ready: false },
-                  {
-                    ...running,
-                    id: "c3",
-                    name: "redis",
-                    healthStatus: "unhealthy",
-                  },
-                  { ...running, id: "c4", name: "legacy" },
-                ],
-              },
-            ],
-          },
-        ],
-      }),
-    async (client) => {
-      const overview = await client.getOverview("runner-probe");
-      const containers = overview.regions[0]?.pods[0]?.containers;
-      expect(
-        containers?.map((c) => [c.name, isBunnyContainerReady(c)]),
-      ).toEqual([
-        ["runner", true],
-        ["postgres", false],
-        ["redis", false],
-        ["legacy", true],
-      ]);
-    },
+  const { client } = bunnyFixture(() =>
+    Response.json({
+      status: "Running",
+      activeInstances: { indicator: 1 },
+      desiredInstances: 1,
+      limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30 },
+      regions: [
+        {
+          region: "DE",
+          pods: [
+            {
+              name: "pod-probe",
+              status: "Running",
+              containers: [
+                { ...running, id: "c1", name: "runner", ready: true },
+                { ...running, id: "c2", name: "postgres", ready: false },
+                {
+                  ...running,
+                  id: "c3",
+                  name: "redis",
+                  healthStatus: "unhealthy",
+                },
+                { ...running, id: "c4", name: "legacy" },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
   );
+  const overview = await client.getOverview("runner-probe");
+  const containers = overview.regions[0]?.pods[0]?.containers;
+  expect(containers?.map((c) => [c.name, isBunnyContainerReady(c)])).toEqual([
+    ["runner", true],
+    ["postgres", false],
+    ["redis", false],
+    ["legacy", true],
+  ]);
 });
 
 test("keeps provider chart buckets by pod and exposes a summary without interpreting cost", async () => {
-  await withBunny(
-    (url) => {
-      if (url.pathname === "/mc/apps/runner-a/summary") {
-        return Response.json({
-          monthlyCost: 1.02,
-          latencyChart: { [bucket]: 0.1 },
-        });
-      }
-      expect(url.pathname).toBe("/mc/apps/runner-a/statistics/charts");
-      expect(Object.fromEntries(url.searchParams)).toEqual({
-        fromDate: range.from.toISOString(),
-        toDate: range.to.toISOString(),
-        granularity: "Minute",
-      });
+  const { client } = bunnyFixture((url) => {
+    if (url.pathname === "/mc/apps/runner-a/summary") {
       return Response.json({
-        instancesChart: { [bucket]: 1 },
-        cpuUsageSplitChart: {
-          "pod-a": { region: "DE", chart: { [bucket]: 25 } },
-        },
-        ramUsageSplitChart: {
-          "pod-b": { region: "DE", chart: { [bucket]: null } },
-        },
-      });
-    },
-    async (client) => {
-      expect(
-        await client.getCharts("runner-a", { ...range, granularity: "Minute" }),
-      ).toMatchObject({
-        instances: [{ at: bucket, value: 1 }],
-        cpuPercent: [
-          { pod: "pod-a", region: "DE", buckets: [{ at: bucket, value: 25 }] },
-        ],
-        ramBytes: [
-          {
-            pod: "pod-b",
-            region: "DE",
-            buckets: [{ at: bucket, value: null }],
-          },
-        ],
-      });
-      expect(await client.getSummary("runner-a")).toEqual({
         monthlyCost: 1.02,
+        latencyChart: { [bucket]: 0.1 },
       });
-    },
-  );
+    }
+    expect(url.pathname).toBe("/mc/apps/runner-a/statistics/charts");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      fromDate: range.from.toISOString(),
+      toDate: range.to.toISOString(),
+      granularity: "Minute",
+    });
+    return Response.json({
+      instancesChart: { [bucket]: 1 },
+      cpuUsageSplitChart: {
+        "pod-a": { region: "DE", chart: { [bucket]: 25 } },
+      },
+      ramUsageSplitChart: {
+        "pod-b": { region: "DE", chart: { [bucket]: null } },
+      },
+    });
+  });
+  expect(
+    await client.getCharts("runner-a", { ...range, granularity: "Minute" }),
+  ).toMatchObject({
+    instances: [{ at: bucket, value: 1 }],
+    cpuPercent: [
+      { pod: "pod-a", region: "DE", buckets: [{ at: bucket, value: 25 }] },
+    ],
+    ramBytes: [
+      {
+        pod: "pod-b",
+        region: "DE",
+        buckets: [{ at: bucket, value: null }],
+      },
+    ],
+  });
+  expect(await client.getSummary("runner-a")).toEqual({
+    monthlyCost: 1.02,
+  });
 });
 
 test("serializes bounded log queries and projects the transient log page", async () => {
-  await withBunny(
-    (url) => {
-      expect(url.pathname).toBe("/mc/apps/runner-a/logs");
-      expect(Object.fromEntries(url.searchParams)).toEqual({
-        from: range.from.toISOString(),
-        to: range.to.toISOString(),
+  const { client, requested } = bunnyFixture((url) => {
+    expect(url.pathname).toBe("/mc/apps/runner-a/logs");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      from: range.from.toISOString(),
+      to: range.to.toISOString(),
+      pod: "pod-a",
+      container: "agent",
+      search: "test + check",
+      limit: "10",
+      offset: "2",
+    });
+    return Response.json({
+      items: [
+        {
+          logId: "log-a",
+          timestamp: bucket,
+          message: "Starting agent",
+          labels: { pod: "pod-a", container: "agent", region: "DE" },
+        },
+      ],
+      meta: { nextOffset: 3 },
+    });
+  });
+  expect(
+    await client.getLogs("runner-a", {
+      ...range,
+      pod: "pod-a",
+      container: "agent",
+      search: "test + check",
+      limit: 10,
+      offset: 2,
+    }),
+  ).toEqual({
+    items: [
+      {
+        id: "log-a",
+        timestamp: bucket,
+        message: "Starting agent",
         pod: "pod-a",
         container: "agent",
-        search: "test + check",
-        limit: "10",
-        offset: "2",
-      });
-      return Response.json({
-        items: [
-          {
-            logId: "log-a",
-            timestamp: bucket,
-            message: "Starting agent",
-            labels: { pod: "pod-a", container: "agent", region: "DE" },
-          },
-        ],
-        meta: { nextOffset: 3 },
-      });
-    },
-    async (client, requested) => {
-      expect(
-        await client.getLogs("runner-a", {
-          ...range,
-          pod: "pod-a",
-          container: "agent",
-          search: "test + check",
-          limit: 10,
-          offset: 2,
-        }),
-      ).toEqual({
-        items: [
-          {
-            id: "log-a",
-            timestamp: bucket,
-            message: "Starting agent",
-            pod: "pod-a",
-            container: "agent",
-          },
-        ],
-        nextOffset: 3,
-      });
-      await expectFailure(
-        client.getLogs("runner-a", { ...range, limit: 1_001 }),
-        invalidRequest,
-      );
-      expect(requested).toHaveLength(1);
-    },
+      },
+    ],
+    nextOffset: 3,
+  });
+  await expectFailure(
+    client.getLogs("runner-a", { ...range, limit: 1_001 }),
+    invalidRequest,
   );
+  expect(requested).toHaveLength(1);
 });
 
 function scopedForbidden(detail?: string) {
@@ -438,45 +395,39 @@ function scopedForbidden(detail?: string) {
 const deniedWithDetail = () => scopedForbidden("fixture-secret");
 
 test("reports scoped permission errors without returning response text", async () => {
-  await withBunny(deniedWithDetail, async (client, requested) => {
-    const failure = {
-      kind: "forbidden",
-      status: 403,
-      providerCode: "scopedApiKey.forbidden",
-      message: "Provider read failed (forbidden)",
-    };
-    await expectFailure(client.getApp("runner-a"), failure);
-    await expectFailure(client.listApps(), failure);
-    expect(requested).toHaveLength(2);
-  });
-  await withBunny(
-    () => Response.json({ errorKey: "fixture-secret" }, { status: 403 }),
-    async (client) => {
-      await expectFailure(client.listApps(), {
-        kind: "forbidden",
-        status: 403,
-        providerCode: undefined,
-      });
-    },
+  const { client, requested } = bunnyFixture(deniedWithDetail);
+  const failure = {
+    kind: "forbidden",
+    status: 403,
+    providerCode: "scopedApiKey.forbidden",
+    message: "Provider read failed (forbidden)",
+  };
+  await expectFailure(client.getApp("runner-a"), failure);
+  await expectFailure(client.listApps(), failure);
+  expect(requested).toHaveLength(2);
+
+  const unknownCode = bunnyFixture(() =>
+    Response.json({ errorKey: "fixture-secret" }, { status: 403 }),
   );
+  await expectFailure(unknownCode.client.listApps(), {
+    kind: "forbidden",
+    status: 403,
+    providerCode: undefined,
+  });
 });
 
 test("reads the account's per-pod ceilings from Bunny limits", async () => {
-  await withBunny(
-    (url) => {
-      expect(url.pathname).toBe("/mc/limits");
-      return Response.json({
-        maxCpuMilliCoresPerPod: 1_000,
-        maxMemoryBytesPerPod: 4 * 2 ** 30,
-      });
-    },
-    async (client) => {
-      expect(await client.getPodLimits()).toEqual({
-        cpuMillis: 1_000,
-        memoryBytes: 4 * 2 ** 30,
-      });
-    },
-  );
+  const { client } = bunnyFixture((url) => {
+    expect(url.pathname).toBe("/mc/limits");
+    return Response.json({
+      maxCpuMilliCoresPerPod: 1_000,
+      maxMemoryBytesPerPod: 4 * 2 ** 30,
+    });
+  });
+  expect(await client.getPodLimits()).toEqual({
+    cpuMillis: 1_000,
+    memoryBytes: 4 * 2 ** 30,
+  });
 });
 
 const fixedNow = Date.parse("2026-11-28T12:15:00Z");
@@ -534,7 +485,7 @@ const deniedZoneChecks = [
 ] as const;
 
 test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fromDate and granularity, and cost summary", async () => {
-  await withBunny(
+  const { client } = bunnyFixture(
     probeRoutes({
       apps: [{ id: "other-app", name: "other", status: "active" }, probeApp],
       charts(url) {
@@ -547,51 +498,47 @@ test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fr
       },
       summary: () => Response.json({ monthlyCost: 1.5 }),
     }),
-    async (client) => {
-      const report = await probeBunnyPermissions(client, {
-        ...probeClock,
-        preferredAppId: "runner-a",
-      });
-      expect(report).toEqual({
-        checkedAt: fixedNow,
-        probedAppId: "runner-a",
-        checks: [
-          ...successfulReadChecks,
-          { ...chartsCheck, status: "ok" },
-          { ...summaryCheck, status: "ok" },
-          ...deniedZoneChecks,
-        ],
-        missingPermissions: [],
-      });
-    },
   );
+  const report = await probeBunnyPermissions(client, {
+    ...probeClock,
+    preferredAppId: "runner-a",
+  });
+  expect(report).toEqual({
+    checkedAt: fixedNow,
+    probedAppId: "runner-a",
+    checks: [
+      ...successfulReadChecks,
+      { ...chartsCheck, status: "ok" },
+      { ...summaryCheck, status: "ok" },
+      ...deniedZoneChecks,
+    ],
+    missingPermissions: [],
+  });
 });
 
 test("probeBunnyPermissions reports missing Statistics permission on 403 scopedApiKey.forbidden while distinguishing 5xx errors", async () => {
-  await withBunny(
+  const denied = bunnyFixture(
     probeRoutes({ charts: deniedWithDetail, summary: deniedWithDetail }),
-    async (client) => {
-      const report = await probeBunnyPermissions(client, probeClock);
-      expect(report.probedAppId).toBe("runner-a");
-      expect(report.missingPermissions).toEqual(["Statistics"]);
-      const missing = {
-        status: "missing-permission",
-        failure: {
-          kind: "forbidden",
-          status: 403,
-          providerCode: "scopedApiKey.forbidden",
-        },
-      } as const;
-      expect(report.checks).toEqual([
-        ...successfulReadChecks,
-        { ...chartsCheck, ...missing },
-        { ...summaryCheck, ...missing },
-        ...deniedZoneChecks,
-      ]);
-    },
   );
+  const report = await probeBunnyPermissions(denied.client, probeClock);
+  expect(report.probedAppId).toBe("runner-a");
+  expect(report.missingPermissions).toEqual(["Statistics"]);
+  const missing = {
+    status: "missing-permission",
+    failure: {
+      kind: "forbidden",
+      status: 403,
+      providerCode: "scopedApiKey.forbidden",
+    },
+  } as const;
+  expect(report.checks).toEqual([
+    ...successfulReadChecks,
+    { ...chartsCheck, ...missing },
+    { ...summaryCheck, ...missing },
+    ...deniedZoneChecks,
+  ]);
 
-  await withBunny(
+  const { client, requested } = bunnyFixture(
     probeRoutes({
       charts: () =>
         new Response("upstream error", {
@@ -600,25 +547,23 @@ test("probeBunnyPermissions reports missing Statistics permission on 403 scopedA
         }),
       summary: () => Response.json({ monthlyCost: 0.25 }),
     }),
-    async (client, requested) => {
-      const report = await probeBunnyPermissions(client, {
-        ...probeClock,
-        signal: AbortSignal.timeout(5_000),
-      });
-      expect(
-        requested.filter(
-          (url) => url.pathname === "/mc/apps/runner-a/statistics/charts",
-        ),
-      ).toHaveLength(3);
-      expect(report.missingPermissions).toEqual([]);
-      expect(
-        report.checks.find((check) => check.id === "getCharts"),
-      ).toMatchObject({
-        status: "unavailable",
-        failure: { kind: "unavailable", status: 503 },
-      });
-    },
   );
+  const unavailable = await probeBunnyPermissions(client, {
+    ...probeClock,
+    signal: AbortSignal.timeout(5_000),
+  });
+  expect(
+    requested.filter(
+      (url) => url.pathname === "/mc/apps/runner-a/statistics/charts",
+    ),
+  ).toHaveLength(3);
+  expect(unavailable.missingPermissions).toEqual([]);
+  expect(
+    unavailable.checks.find((check) => check.id === "getCharts"),
+  ).toMatchObject({
+    status: "unavailable",
+    failure: { kind: "unavailable", status: 503 },
+  });
 });
 
 const noAppStatuses = [
@@ -649,44 +594,39 @@ test.each([
 ] as const)(
   "probeBunnyPermissions %s",
   async (_case, handle, missingPermissions, listStatus) => {
-    await withBunny(handle, async (client, requested) => {
-      const report = await probeBunnyPermissions(client, probeClock);
-      expect(requested.map(({ pathname }) => pathname).toSorted()).toEqual([
-        "/dnszone",
-        "/mc/apps",
-        "/pullzone",
-      ]);
-      expect(report.probedAppId).toBeNull();
-      expect(report.missingPermissions).toEqual([...missingPermissions]);
-      expect(
-        report.checks.map((check) => [check.id, check.status] as const),
-      ).toEqual([["listApps", listStatus], ...noAppStatuses]);
-    });
+    const { client, requested } = bunnyFixture(handle);
+    const report = await probeBunnyPermissions(client, probeClock);
+    expect(requested.map(({ pathname }) => pathname).toSorted()).toEqual([
+      "/dnszone",
+      "/mc/apps",
+      "/pullzone",
+    ]);
+    expect(report.probedAppId).toBeNull();
+    expect(report.missingPermissions).toEqual([...missingPermissions]);
+    expect(
+      report.checks.map((check) => [check.id, check.status] as const),
+    ).toEqual([["listApps", listStatus], ...noAppStatuses]);
   },
 );
 
 test("a manager key with empty resources can still be too broad, and 401 is inconclusive", async () => {
-  await withBunny(
-    (url) => {
-      if (url.pathname === "/dnszone") return new Response("private response");
-      if (url.pathname === "/pullzone")
-        return new Response(null, { status: 401 });
-      return scopedForbidden();
+  const { client } = bunnyFixture((url) => {
+    if (url.pathname === "/dnszone") return new Response("private response");
+    if (url.pathname === "/pullzone")
+      return new Response(null, { status: 401 });
+    return scopedForbidden();
+  });
+  const report = await probeBunnyPermissions(client);
+  expect(report.missingPermissions).toEqual(["Read"]);
+  expect(report.checks.slice(4)).toMatchObject([
+    { id: "listDnsZones", status: "over-broad" },
+    {
+      id: "listPullZones",
+      status: "unavailable",
+      failure: { status: 401 },
     },
-    async (client) => {
-      const report = await probeBunnyPermissions(client);
-      expect(report.missingPermissions).toEqual(["Read"]);
-      expect(report.checks.slice(4)).toMatchObject([
-        { id: "listDnsZones", status: "over-broad" },
-        {
-          id: "listPullZones",
-          status: "unavailable",
-          failure: { status: 401 },
-        },
-      ]);
-      expect(JSON.stringify(report)).not.toContain("private");
-    },
-  );
+  ]);
+  expect(JSON.stringify(report)).not.toContain("private");
 });
 
 test("runner log requests are metered separately from fleet observation", async () => {
