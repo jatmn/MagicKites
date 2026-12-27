@@ -12,11 +12,7 @@ import {
   setPoolRelease,
 } from "../store/releases.ts";
 import { readAnalyticsEvents } from "../store/analytics-events.ts";
-import {
-  createPool,
-  setFleetCapacity,
-  setPoolConfiguration,
-} from "../store/operations.ts";
+import { setFleetCapacity, setPoolConfiguration } from "../store/operations.ts";
 import { BunnyClient } from "../../providers/bunny.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import { ProviderError } from "../../providers/http.ts";
@@ -31,35 +27,13 @@ import {
 } from "../store/runner-resources.ts";
 import { pilotGates } from "../engine/engine.ts";
 import { openControlStore } from "../store/tests/open-control-store.ts";
+import { createTestPool } from "../store/tests/create-test-pool.ts";
 
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
 const digest = `sha256:${"b".repeat(64)}`;
 const minute = 60_000;
 const iso = (at: number) => new Date(at).toISOString();
 
-const poolInput = (
-  poolId: string,
-  queue: string,
-  queueKey: string,
-  name: string,
-  now: number,
-) => ({
-  poolId,
-  orgSlug: "org",
-  clusterId: "cluster",
-  queueId: queue,
-  queueKey,
-  region: "DE",
-  registryId: "1",
-  namePattern: `${name}-%02d`,
-  encryptedAgentToken: new Uint8Array([1]),
-  desiredVersion: "0.2.0",
-  image: { namespace: "jatmn", name: "runner", digest },
-  adminCeiling: 3,
-  actorId: "1234",
-  now,
-  namePrefix: `${name}-`,
-});
 const cleanup: Array<() => void> = [];
 afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
@@ -76,8 +50,8 @@ async function fixture(
     "loop-test",
     86_400_000,
   )!;
-  await createPool(store, {
-    ...poolInput("pool-a", queueId, "ci-linux", "ci", now),
+  await createTestPool(store, now, {
+    queueId,
     adminCeiling: options.ceiling ?? 3,
   });
   await setFleetCapacity(store, {
@@ -251,8 +225,12 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
 test("paired reads may finish out of order but writes and submissions stay in pool order", async () => {
   const f = await fixture(fixed(1));
   for (const id of ["b", "c"]) {
-    await createPool(f.store, {
-      ...poolInput("pool-" + id, "queue-" + id, id, id, f.now),
+    await createTestPool(f.store, f.now, {
+      poolId: "pool-" + id,
+      queueId: "queue-" + id,
+      queueKey: id,
+      namePattern: `${id}-%02d`,
+      namePrefix: `${id}-`,
       scalingJson: JSON.stringify(fixed(1)),
     });
   }
@@ -1777,14 +1755,12 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   expect(bucketScans).toBe(4);
 
   // Shifting unmeasured runner ownership from pool-a to pool-b (same global count = 1) invalidates the cache.
-  await createPool(f.store, {
-    ...poolInput(
-      "pool-b",
-      "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
-      "ci-b",
-      "b",
-      f.now,
-    ),
+  await createTestPool(f.store, f.now, {
+    poolId: "pool-b",
+    queueId: "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
+    queueKey: "ci-b",
+    namePattern: "b-%02d",
+    namePrefix: "b-",
     scalingJson: JSON.stringify(fixed(1)),
   });
   f.sql(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
