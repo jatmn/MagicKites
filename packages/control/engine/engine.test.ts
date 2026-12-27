@@ -538,6 +538,17 @@ async function submittedPass(f: Fixture, loop = { ...f.deps, store: f.store }) {
   return result.operationId;
 }
 
+/** Advance the operation to this outcome, leaving the clock where it was reached. */
+async function stepTo(f: Fixture, id: string, outcome: string, steps: number) {
+  let result = await advance(f.deps, id);
+  for (let step = 1; step < steps && result.outcome !== outcome; step++) {
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    result = await advance(f.deps, id);
+  }
+  expect(result.outcome).toBe(outcome);
+}
+
 /** Record that the runner's app is gone from Bunny. */
 const markAppMissing = (
   f: Fixture,
@@ -1264,20 +1275,14 @@ test("the commit guards reject a fleet overrun and a runner from another pool", 
 
 test("an intent is never sent after the lease moved, its region changed or the dispatch window passed", async () => {
   // The manager stalls between committing the create intent and sending it.
-  const stall = async (f: Fixture, during: () => void) => {
-    const runBatch = f.store.runBatch.bind(f.store);
-    f.deps.store = {
-      runBatch: async (statements) => {
-        const result = await runBatch(statements);
-        if (statements.some(({ sql }) => sql.includes("INSERT INTO runners")))
-          during();
-        return result;
-      },
-    };
-  };
+  const stall = (f: Fixture, during: () => void) =>
+    onBatch(f, "after", (statements) => {
+      if (statements.some(({ sql }) => sql.includes("INSERT INTO runners")))
+        during();
+    });
 
   const late = await fixture();
-  await stall(late, () => late.advanceTime(10_000));
+  stall(late, () => late.advanceTime(10_000));
   const lateId = await late.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(late.deps, lateId)).outcome).toBe("dispatch-late");
   expect(late.calls.create).toHaveLength(0);
@@ -1303,7 +1308,7 @@ test("an intent is never sent after the lease moved, its region changed or the d
   expect(edited.calls.create.map(({ region }) => region)).toEqual(["SG"]);
 
   const moved = await fixture();
-  await stall(moved, () => moved.takeLease());
+  stall(moved, () => moved.takeLease());
   const stale = moved.deps.lease()!;
   const currentLease = moved.deps.lease;
   moved.deps.lease = () => stale;
@@ -1462,18 +1467,6 @@ test("a replacement after a live runner setup save launches the saved setup and 
     { id: original.id, state: "ready", revision: 0 },
   ]);
   const volumes = [{ name: "cache", sizeGb: 5, runnerMountPath: "/cache" }];
-  const sidecar = {
-    name: "cache-proxy",
-    registryId: "4821",
-    image: {
-      namespace: "library",
-      name: "redis",
-      tag: "7",
-      digest: `sha256:${"d".repeat(64)}`,
-    },
-    cpuMillis: 250,
-    memoryMiB: 256,
-  };
   // Bunny reports the saved sidecar as deployed and ready on the successor's app.
   const { getApp, getOverview } = f.deps.bunny;
   f.deps.bunny.getApp = async (appId) => {
@@ -1485,9 +1478,9 @@ test("a replacement after a live runner setup save launches the saved setup and 
         ...app.containers,
         {
           id: "sidecar",
-          name: sidecar.name,
+          name: cacheSidecar.name,
           image: "library/redis:7",
-          imageDigest: sidecar.image.digest,
+          imageDigest: cacheSidecar.image.digest,
         },
       ],
     };
@@ -1496,7 +1489,7 @@ test("a replacement after a live runner setup save launches the saved setup and 
     const overview = await getOverview(appId);
     if (appId === original.appId) return overview;
     for (const pod of overview.regions.flatMap(({ pods }) => pods))
-      pod.containers = ["runner", sidecar.name].map((name) => ({
+      pod.containers = ["runner", cacheSidecar.name].map((name) => ({
         id: name,
         name,
         status: "Running",
@@ -1513,7 +1506,7 @@ test("a replacement after a live runner setup save launches the saved setup and 
       limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
       overrides: [],
     },
-    extraContainers: [sidecar],
+    extraContainers: [cacheSidecar],
     volumes,
     remoteBuilder: { dockerHost: "tcp://builder.example.org:2376" },
   });
@@ -1529,7 +1522,7 @@ test("a replacement after a live runner setup save launches the saved setup and 
   expect(f.calls.create[1]).toMatchObject({
     name: "pool-a-live-02",
     region: "UK",
-    extraContainers: [expect.objectContaining({ name: sidecar.name })],
+    extraContainers: [expect.objectContaining({ name: cacheSidecar.name })],
     volumes: [expect.objectContaining({ name: "cache" })],
     environment: expect.objectContaining({
       BK_BUNNY_JOB_CPU_MILLIS: "2000",
@@ -1605,26 +1598,21 @@ test("a fresh read just before sending stops a delete when work has arrived", as
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
   const agentId = f.registrationOf(runner!.appId).id;
-  const runBatch = f.store.runBatch.bind(f.store);
   let proposed = false;
-  f.deps.store = {
-    runBatch: async (statements) => {
-      const result = await runBatch(statements);
-      // A job starts right after the delete proposal is committed.
-      if (
-        !proposed &&
-        statements.some(
-          ({ args }) =>
-            typeof args?.$progress === "string" &&
-            args.$progress.includes("delete-readback"),
-        )
-      ) {
-        proposed = true;
-        f.agentState(agentId).busy = true;
-      }
-      return result;
-    },
-  };
+  onBatch(f, "after", (statements) => {
+    // A job starts right after the delete proposal is committed.
+    if (
+      !proposed &&
+      statements.some(
+        ({ args }) =>
+          typeof args?.$progress === "string" &&
+          args.$progress.includes("delete-readback"),
+      )
+    ) {
+      proposed = true;
+      f.agentState(agentId).busy = true;
+    }
+  });
   const id = await f.submit("pool-a", "scale", { runners: 0 });
   const outcomes = await run(f, id, false, 40);
   expect(outcomes).toContain("dispatch-rechecked");
@@ -2819,16 +2807,7 @@ test.each([
       expect(outcomes.at(-1)).toBe("done");
       expect(outcomes).not.toContain("registered");
     } else {
-      let stopStep = await advance(f.deps, stop);
-      for (
-        let step = 0;
-        step < 40 && stopStep.outcome !== "retired" && stopStep.nextAt !== null;
-        step++
-      ) {
-        f.advanceTime(Math.max(0, stopStep.nextAt - f.now));
-        stopStep = await advance(f.deps, stop);
-      }
-      expect(stopStep.outcome).toBe("retired");
+      await stepTo(f, stop, "retired", 41);
       expect(f.calls.remove).toEqual([original!.appId!]);
       f.observe.run(
         "UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'",
@@ -2930,16 +2909,11 @@ test("an automatic retire-first upgrade keeps the original if no other runner ta
   const f = await fixture({ quota: 3 });
   const [runner, other] = await poolOf(f, 2);
   const id = await store_submit_system(f, runner!.id, { retireFirst: true });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 60; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
+  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
     // The other runner drops off Buildkite once the original is paused.
-    if (result.outcome === "pause-agent-sent")
+    if (outcome === "pause-agent-sent")
       f.registrationOf(other!.appId).connectionState = "disconnected";
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+  });
   expect(outcomes).toContain("no-other-runner");
   expect(f.calls.remove).toEqual([]);
   expect(f.calls.resume).toHaveLength(1);
@@ -2963,32 +2937,23 @@ test("an automatic retire-first upgrade keeps the original if a hold lands while
         if (trouble === "hold") {
           await blockFleetGrowth(f);
         } else {
-          const runBatch = f.deps.store.runBatch.bind(f.deps.store);
           let failures = 1;
-          f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-            runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-              if (
-                failures > 0 &&
-                statements.some(({ sql }) => sql.includes("FROM budget_policy"))
-              ) {
-                failures--;
-                throw new Error("database unavailable");
-              }
-              return runBatch(statements);
-            },
+          onBatch(f, "before", (statements) => {
+            if (
+              failures > 0 &&
+              statements.some(({ sql }) => sql.includes("FROM budget_policy"))
+            ) {
+              failures--;
+              throw new Error("database unavailable");
+            }
           });
         }
       }
       return getAgentStatus(registration);
     };
-    const outcomes: string[] = [];
-    for (let step = 0; step < 60; step++) {
-      const result = await advance(f.deps, id);
-      outcomes.push(result.outcome);
-      if (result.outcome === "final-usage-collected") armed = true;
-      if (result.nextAt === null) break;
-      if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-    }
+    const outcomes = await runUntil(f, id, Infinity, (outcome) => {
+      if (outcome === "final-usage-collected") armed = true;
+    });
     expect(outcomes).toContain(
       trouble === "hold" ? "budget-hold" : "budget-unknown",
     );
@@ -3264,103 +3229,80 @@ test("a stranded replacement waits for its successor to recover before resending
   expect(await runUntil(f, op, f.now + 120_000)).toContain("delete-resent");
 });
 
-test("a stranded delete isn't resent to an app that no longer matches its binding, or without the initiator's grant", async () => {
-  const renamed = await fixture();
-  const one = await strandedDelete(renamed);
-  const outcomes = await runUntil(
-    renamed,
-    one.id,
-    renamed.now + 6 * 3_600_000,
-    (outcome) => {
-      if (outcome === "delete-app-sent")
-        renamed.apps.find(({ id }) => id === one.runner.appId)!.name =
-          "someone-elses-app";
+type Overview = Awaited<ReturnType<Fixture["deps"]["bunny"]["getOverview"]>>;
+
+function changeOverview(f: Fixture, change: (overview: Overview) => Overview) {
+  const getOverview = f.deps.bunny.getOverview;
+  f.deps.bunny.getOverview = async (appId) => change(await getOverview(appId));
+}
+
+test.each([
+  {
+    change: "its app was renamed",
+    resent: false,
+    apply: (f: Fixture, appId: string | null) => {
+      f.apps.find(({ id }) => id === appId)!.name = "someone-elses-app";
     },
-  );
-  expect(outcomes).not.toContain("delete-resent");
-  expect(renamed.calls.remove).toEqual([one.runner.appId!]);
-
-  // Bunny replaced the pod but kept the app's ID, name and image.
-  const repodded = await fixture();
-  const pod = await strandedDelete(repodded);
-  const getOverview = repodded.deps.bunny.getOverview;
-  let replaced = false;
-  repodded.deps.bunny.getOverview = async (appId) => {
-    const overview = await getOverview(appId);
-    return replaced
-      ? {
-          ...overview,
-          regions: [
-            {
-              region: "DE",
-              pods: [{ ...overview.regions[0]!.pods[0]!, name: "pod-new" }],
-            },
-          ],
-        }
-      : overview;
-  };
-  expect(
-    await runUntil(
-      repodded,
-      pod.id,
-      repodded.now + 6 * 3_600_000,
-      (outcome) => {
-        if (outcome === "delete-app-sent") replaced = true;
-      },
-    ),
-  ).not.toContain("delete-resent");
-  expect(repodded.calls.remove).toEqual([pod.runner.appId!]);
-
-  // A half-done delete left the app with no pods and no running instance: still the bound app, so it is resent.
-  const podless = await fixture();
-  const bare = await strandedDelete(podless);
-  const overview = podless.deps.bunny.getOverview;
-  let emptied = false;
-  podless.deps.bunny.getOverview = async (appId) => {
-    const value = await overview(appId);
-    return emptied
-      ? { ...value, activeInstances: 0, regions: [{ region: "DE", pods: [] }] }
-      : value;
-  };
-  expect(
-    await runUntil(podless, bare.id, podless.now + 6 * 3_600_000, (outcome) => {
-      if (outcome === "delete-app-sent") emptied = true;
-    }),
-  ).toContain("delete-resent");
-
-  // No pod listed but an instance counted: it could be a replacement not yet listed, so nothing is resent.
-  const counted = await fixture();
-  const unlisted = await strandedDelete(counted);
-  const countedOverview = counted.deps.bunny.getOverview;
-  let listedNone = false;
-  counted.deps.bunny.getOverview = async (appId) => {
-    const value = await countedOverview(appId);
-    return listedNone
-      ? { ...value, activeInstances: 1, regions: [{ region: "DE", pods: [] }] }
-      : value;
-  };
-  expect(
-    await runUntil(
-      counted,
-      unlisted.id,
-      counted.now + 6 * 3_600_000,
-      (outcome) => {
-        if (outcome === "delete-app-sent") listedNone = true;
-      },
-    ),
-  ).not.toContain("delete-resent");
-  expect(counted.calls.remove).toEqual([unlisted.runner.appId!]);
-
-  const revoked = await fixture();
-  const two = await strandedDelete(revoked);
-  // The initiator loses the pool once the first delete has gone out.
-  expect(
-    await runUntil(revoked, two.id, revoked.now + 6 * 3_600_000, (outcome) => {
-      if (outcome === "delete-app-sent") revoked.deps.authorized = () => false;
-    }),
-  ).not.toContain("delete-resent");
-  expect(revoked.calls.remove).toEqual([two.runner.appId!]);
-});
+  },
+  {
+    // The app kept its ID, name and image.
+    change: "Bunny replaced its pod",
+    resent: false,
+    apply: (f: Fixture) =>
+      changeOverview(f, (overview) => ({
+        ...overview,
+        regions: [
+          {
+            region: "DE",
+            pods: [{ ...overview.regions[0]!.pods[0]!, name: "pod-new" }],
+          },
+        ],
+      })),
+  },
+  {
+    // A half-done delete: still the bound app.
+    change: "its app has no pods and no running instance",
+    resent: true,
+    apply: (f: Fixture) =>
+      changeOverview(f, (overview) => ({
+        ...overview,
+        activeInstances: 0,
+        regions: [{ region: "DE", pods: [] }],
+      })),
+  },
+  {
+    // The instance could be a replacement not yet listed.
+    change: "its app lists no pod but counts an instance",
+    resent: false,
+    apply: (f: Fixture) =>
+      changeOverview(f, (overview) => ({
+        ...overview,
+        activeInstances: 1,
+        regions: [{ region: "DE", pods: [] }],
+      })),
+  },
+  {
+    change: "its initiator lost the grant",
+    resent: false,
+    apply: (f: Fixture) => {
+      f.deps.authorized = () => false;
+    },
+  },
+])(
+  "a stranded delete is resent only to the bound app and with a grant: $change",
+  async ({ resent, apply }) => {
+    const f = await fixture();
+    const { runner, id } = await strandedDelete(f);
+    const outcomes = await runUntil(f, id, f.now + 6 * 3_600_000, (outcome) => {
+      if (outcome === "delete-app-sent") apply(f, runner.appId);
+    });
+    if (resent) expect(outcomes).toContain("delete-resent");
+    else {
+      expect(outcomes).not.toContain("delete-resent");
+      expect(f.calls.remove).toEqual([runner.appId!]);
+    }
+  },
+);
 
 const cacheSidecar = {
   name: "cache-proxy",
@@ -3724,22 +3666,17 @@ test("stale usage under an enforcing budget defers a scale-up", async () => {
 test("a budget evaluation that lands between the read and the intent re-admits at once instead of waiting a poll", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
-  const runBatch = f.store.runBatch.bind(f.store);
   let bumps = 1;
-  f.deps.store = {
-    runBatch: async (statements) => {
-      // The control loop records an evaluation right after the engine read the budgets.
-      const rows = await runBatch(statements);
-      if (
-        bumps > 0 &&
-        statements.some(({ sql }) => sql.includes("FROM budget_policy"))
-      ) {
-        bumps--;
-        f.observe.run("UPDATE budget_state SET version = version + 1");
-      }
-      return rows;
-    },
-  };
+  onBatch(f, "after", (statements) => {
+    // The control loop records an evaluation right after the engine read the budgets.
+    if (
+      bumps > 0 &&
+      statements.some(({ sql }) => sql.includes("FROM budget_policy"))
+    ) {
+      bumps--;
+      f.observe.run("UPDATE budget_state SET version = version + 1");
+    }
+  });
   const operation = await f.submit("pool-a", "scale", { runners: 1 });
   const first = await advance(f.deps, operation);
   expect(first.outcome).not.toBe("budget-changed");
@@ -3757,29 +3694,13 @@ test("a budget evaluation that lands between the read and the intent re-admits a
 test("a hold latched after the create intent withholds the call and frees the slot", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
-  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-      const rows = await runBatch(statements);
-      // The control loop latches a shutdown hold right after the intent commits.
-      if (statements.some(({ sql }) => sql.includes("INSERT INTO runners"))) {
-        f.observe.run(
-          `UPDATE budget_state SET version = version + 1, hold_generation = 1, hold_json = ?`,
-          [
-            JSON.stringify({
-              mode: "shutdown",
-              latchedAtMs: f.now,
-              periodStartMs: utcBudgetPeriod(f.now).startMs,
-              policyRevision: 1,
-              reason: "exhausted",
-              spendMicrodollars: 1,
-              coveredThroughMs: f.now,
-            }),
-          ],
-        );
-      }
-      return rows;
-    },
+  onBatch(f, "after", (statements) => {
+    // The control loop latches a shutdown hold right after the intent commits.
+    if (statements.some(({ sql }) => sql.includes("INSERT INTO runners")))
+      f.observe.run(
+        `UPDATE budget_state SET version = version + 1, hold_generation = 1, hold_json = ?`,
+        [JSON.stringify(shutdownHold(f.now))],
+      );
   });
   expect(await run(f, await f.scale(1))).toEqual(["budget-hold"]);
   expect(f.calls.create).toEqual([]);
@@ -3789,16 +3710,10 @@ test("a hold latched after the create intent withholds the call and frees the sl
 test("a fleet stop saved during create dispatch withholds the call and releases its reservation", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
-  const runBatch = f.store.runBatch.bind(f.store);
-  f.deps.store = {
-    runBatch: async (statements) => {
-      const rows = await runBatch(statements);
-      if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
-        await f.stopFleet();
-      }
-      return rows;
-    },
-  };
+  onBatch(f, "after", async (statements) => {
+    if (statements.some(({ args }) => args?.$outcome === "create-dispatch"))
+      await f.stopFleet();
+  });
   const create = await f.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(f.deps, create)).outcome).toBe("fleet-stopped");
   expect(f.calls.create).toEqual([]);
@@ -3832,22 +3747,16 @@ test.each(["active", "cleared before dispatch"] as const)(
       affects_capacity: 0,
     });
     if (stop === "cleared before dispatch") {
-      const runBatch = f.store.runBatch.bind(f.store);
-      f.deps.store = {
-        runBatch: async (statements) => {
-          const rows = await runBatch(statements);
-          if (
-            statements.some(
-              ({ args }) => args?.$outcome === "pause-agent-proposed",
-            )
-          ) {
-            f.observe.run(
-              "UPDATE pools SET override_kind = NULL, stop_reason = NULL, stop_intent_at = NULL WHERE pool_id = 'pool-a'",
-            );
-          }
-          return rows;
-        },
-      };
+      onBatch(f, "after", (statements) => {
+        if (
+          statements.some(
+            ({ args }) => args?.$outcome === "pause-agent-proposed",
+          )
+        )
+          f.observe.run(
+            "UPDATE pools SET override_kind = NULL, stop_reason = NULL, stop_intent_at = NULL WHERE pool_id = 'pool-a'",
+          );
+      });
     }
     const outcomes = await run(f, recovery, true, 80);
     if (stop === "active") {
@@ -3976,18 +3885,7 @@ test.each([
       expect(f.calls.remove).toEqual([]);
       if (scenario === "recovered idle amid busy drain") {
         f.advanceTime(15_000);
-        let busyDrain = await advance(f.deps, recovery);
-        for (
-          let step = 0;
-          step < 8 &&
-          busyDrain.outcome !== "drain-job-running" &&
-          busyDrain.nextAt !== null;
-          step++
-        ) {
-          f.advanceTime(Math.max(0, busyDrain.nextAt - f.now));
-          busyDrain = await advance(f.deps, recovery);
-        }
-        expect(busyDrain.outcome).toBe("drain-job-running");
+        await stepTo(f, recovery, "drain-job-running", 9);
         const idle = await submittedPass(f);
         expect((await run(f, idle, true, 80)).at(-1)).toBe("done");
         expect(f.calls.remove).toEqual([recoveredAtCutoff!.appId!]);
@@ -4019,17 +3917,13 @@ test("a policy-less pool turned off drains its running job and reaches zero", as
     target: 0,
   });
   let waitedForJob = false;
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, drain!.operationId!);
-    if (result.outcome === "drain-job-running") {
-      waitedForJob = true;
-      expect(agent.paused).toBe(true);
-      expect(f.calls.remove).toEqual([]);
-      agent.busy = false;
-    }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+  await runUntil(f, drain!.operationId!, Infinity, (outcome) => {
+    if (outcome !== "drain-job-running") return;
+    waitedForJob = true;
+    expect(agent.paused).toBe(true);
+    expect(f.calls.remove).toEqual([]);
+    agent.busy = false;
+  });
   expect(waitedForJob).toBe(true);
   expect(f.calls.remove).toEqual([runner!.appId!]);
   expect(f.store.listPools("*")[0]).toMatchObject({
@@ -4043,19 +3937,12 @@ test.each([true, false])(
   "turning a pool off at create dispatch fences an unsent create (leave off: %s)",
   async (leaveOff) => {
     const f = await fixture();
-    const runBatch = f.store.runBatch.bind(f.store);
-    f.deps.store = {
-      runBatch: async (statements) => {
-        const rows = await runBatch(statements);
-        if (
-          statements.some(({ args }) => args?.$outcome === "create-dispatch")
-        ) {
-          await f.setPower(true);
-          if (!leaveOff) await f.setPower(false);
-        }
-        return rows;
-      },
-    };
+    onBatch(f, "after", async (statements) => {
+      if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
+        await f.setPower(true);
+        if (!leaveOff) await f.setPower(false);
+      }
+    });
     const create = await f.submit("pool-a", "scale", { runners: 1 });
     await expectSteps(f, create, leaveOff ? "pool-off" : "deadline");
     expect(f.calls.create).toEqual([]);
@@ -4108,18 +3995,7 @@ test("an off pool drains a newly ready idle runner while the busy recovery waits
     "SELECT json_extract(target_json, '$.recoveryLane') AS lane FROM operations WHERE id = ?",
   );
   expect(lane.get(busyId)).toEqual({ lane: "busy" });
-  let result = await advance(f.deps, busyId);
-  for (
-    let step = 0;
-    step < 20 &&
-    result.nextAt !== null &&
-    result.outcome !== "drain-job-running";
-    step++
-  ) {
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-    result = await advance(f.deps, busyId);
-  }
-  expect(result.outcome).toBe("drain-job-running");
+  await stepTo(f, busyId, "drain-job-running", 21);
   expect(busyAgent.paused).toBe(true);
 
   f.register("app-2");
@@ -4145,19 +4021,9 @@ test("turning a pool on during a busy drain releases the pause without deleting 
   const agent = f.agentState(registration.id);
   agent.busy = true;
   await f.setPower(true);
-  const drain = await submittedPass(f);
-  const id = drain;
-  let paused = false;
-  for (let step = 0; step < 20; step++) {
-    const result = await advance(f.deps, id);
-    if (result.outcome === "drain-job-running") {
-      paused = agent.paused;
-      break;
-    }
-    expect(result.nextAt).not.toBeNull();
-    if (result.nextAt! > f.now) f.advanceTime(result.nextAt! - f.now);
-  }
-  expect(paused).toBe(true);
+  const id = await submittedPass(f);
+  await stepTo(f, id, "drain-job-running", 20);
+  expect(agent.paused).toBe(true);
   await f.setPower(false);
   await run(f, id, false);
   expect(agent).toMatchObject({ busy: true, paused: false });
@@ -4194,18 +4060,7 @@ test("an off drain cools down a refused runner and removes another idle runner",
     refusedRunner: refused!.name,
   });
   const nextDrain = await submittedPass(f);
-  let result = await advance(f.deps, nextDrain);
-  for (
-    let step = 0;
-    step < 25 &&
-    result.nextAt !== null &&
-    result.outcome !== "pool-power-drain-backoff";
-    step++
-  ) {
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-    result = await advance(f.deps, nextDrain);
-  }
-  expect(result.outcome).toBe("pool-power-drain-backoff");
+  await stepTo(f, nextDrain, "pool-power-drain-backoff", 26);
   expect(f.calls.remove).toEqual([healthy!.appId!]);
   expect(f.stateOf(healthy!.appId)).toBe("deleted");
   expect(f.calls.pause).toMatchObject([
@@ -4226,20 +4081,14 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
   await triggerBudgetShutdown(f);
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
+  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
     // The control loop supersedes it once the drain is waiting on the job.
-    if (result.outcome === "drain-job-running")
+    if (outcome === "drain-job-running")
       f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [
         f.now,
         id,
       ]);
-    if (
-      result.outcome === "retirement-started" ||
-      result.outcome === "resume-agent-sent"
-    ) {
+    if (outcome === "retirement-started" || outcome === "resume-agent-sent") {
       deadlines.push(
         (
           f.observe
@@ -4250,9 +4099,7 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
         ).deadline,
       );
     }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+  });
   expect(
     outcomes.filter((outcome) => outcome === "drain-job-running"),
   ).toHaveLength(1);
@@ -4273,24 +4120,13 @@ test("a hold released during a shutdown's final provider reads stops the delete"
   f.deps.bunny.getApp = async (appId) => {
     // The delete is proposed and recorded, then the providers are read once more just before sending:
     // the Admin releases the hold during that last read.
-    const last = f.observe
-      .query(
-        "SELECT outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence DESC LIMIT 1",
-      )
-      .get(id) as { outcome: string } | null;
-    if (last?.outcome === "delete-app-proposed")
+    if (lastOutcome(f, id) === "delete-app-proposed")
       f.observe.run(
         "UPDATE budget_state SET hold_json = NULL, version = version + 1",
       );
     return getApp(appId);
   };
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+  const outcomes = await run(f, id, false, 40);
   expect(outcomes).toContain("superseded");
   expect(f.calls.remove).toEqual([]);
 });
@@ -4316,32 +4152,28 @@ test("a finished shutdown reading back a busy runner's pause releases it once it
     "UPDATE budget_state SET hold_json = NULL, version = version + 1",
   );
   f.deps.buildkite.listAgents = listAgents;
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+  await run(f, id, false, 40);
   expect(f.calls.resume).toHaveLength(1);
   expect(f.calls.remove).toEqual([]);
 });
 
-/** Run a hook after each store batch, so a test can change the world between an engine's reads and its send. */
-function afterBatch(
+type Statements = Parameters<Fixture["deps"]["store"]["runBatch"]>[0];
+
+/** Run a hook around each store batch, so a test can change the world between an engine's reads and its send. */
+function onBatch(
   f: Fixture,
-  hook: (
-    statements: Array<{ sql: string; args?: Record<string, unknown> }>,
-  ) => void,
+  when: "before" | "after",
+  hook: (statements: Statements) => void | Promise<void>,
 ) {
   const runBatch = f.deps.store.runBatch.bind(f.deps.store);
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+  f.deps.store = {
+    runBatch: async (statements) => {
+      if (when === "before") await hook(statements);
       const rows = await runBatch(statements);
-      hook(
-        statements as Array<{ sql: string; args?: Record<string, unknown> }>,
-      );
+      if (when === "after") await hook(statements);
       return rows;
     },
-  });
+  };
 }
 
 const lastOutcome = (f: Fixture, id: string) =>
@@ -4360,7 +4192,7 @@ function expireSuccessorAtLease(
   agentId: string,
 ) {
   let delayed = false;
-  afterBatch(f, (statements) => {
+  onBatch(f, "after", (statements) => {
     if (
       !delayed &&
       statements.some(({ sql }) =>
@@ -4382,26 +4214,15 @@ test("a shutdown's pause isn't sent if the lease moves during the reads before i
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const held = f.deps.lease()!;
   f.deps.lease = () => held;
-  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-      // Another manager takes the lease just before the final check before the pause would go out.
-      if (
-        statements.some(({ sql }) => sql.includes("FROM manager_lease")) &&
-        lastOutcome(f, id) === "pause-agent-proposed"
-      )
-        f.takeLease();
-      return runBatch(statements);
-    },
+  onBatch(f, "before", (statements) => {
+    // Another manager takes the lease just before the final check before the pause would go out.
+    if (
+      statements.some(({ sql }) => sql.includes("FROM manager_lease")) &&
+      lastOutcome(f, id) === "pause-agent-proposed"
+    )
+      f.takeLease();
   });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 6; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes).toEqual([
+  expect(await run(f, id, false, 6)).toEqual([
     "retirement-started",
     "lease-lost-before-dispatch",
   ]);
@@ -4419,7 +4240,7 @@ test("a stranded shutdown delete isn't resent once the hold is released while it
     return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  afterBatch(f, (statements) => {
+  onBatch(f, "after", (statements) => {
     if (
       statements.some(
         ({ args }) =>
@@ -4453,28 +4274,19 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   let unreadable = false;
   let failed = 0;
-  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-      if (
-        unreadable &&
-        statements.some(({ sql }) => sql.includes("AS pinMatches"))
-      ) {
-        failed++;
-        throw new Error("database unavailable");
-      }
-      return runBatch(statements);
-    },
+  onBatch(f, "before", (statements) => {
+    if (
+      unreadable &&
+      statements.some(({ sql }) => sql.includes("AS pinMatches"))
+    ) {
+      failed++;
+      throw new Error("database unavailable");
+    }
   });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
+  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
     // Budgets become unreadable once the delete has gone out.
-    if (result.outcome === "delete-app-sent") unreadable = true;
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
+    if (outcome === "delete-app-sent") unreadable = true;
+  });
   expect(outcomes).toContain("delete-app-sent");
   expect(failed).toBeGreaterThan(0);
   expect(outcomes).toContain("drain-done");
@@ -4809,30 +4621,15 @@ test("scale-down retires higher-cost idle envelopes first while preserving outda
   ]);
 });
 
-test("deleting a runner keeps uncovered reservations open and stamps released_at once usage covers them", async () => {
-  const f = await fixture();
-  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 300_000 });
-  const ready = await poolOf(f, 2);
-  const openCount = () =>
-    (
-      f.observe
-        .query(
-          "SELECT count(*) AS n FROM capacity_reservations WHERE released_at IS NULL",
-        )
-        .get() as { n: number }
-    ).n;
-  expect(openCount()).toBe(2);
+const openReservations = (f: Fixture) =>
+  f.rows("SELECT 1 FROM capacity_reservations WHERE released_at IS NULL")
+    .length;
 
-  // Deleting before coveredThroughMs reaches covered_until keeps the reservation open against double-spend.
-  const retire1 = await f.submitRunner("retire-runner", ready[0]!.id);
-  expect((await run(f, retire1, false, 60)).at(-1)).toBe("done");
-  expect(openCount()).toBe(2);
-
-  // Advance usage coverage and the five-minute roll-up watermark past covered_until, then delete the second runner.
-  f.advanceTime(20 * 60_000);
-  const coveredUsage = JSON.stringify({
+/** Record that usage and the five-minute roll-up cover everything up to this time. */
+function coverUsage(f: Fixture, until: number) {
+  const usage = JSON.stringify({
     periodStartMs: utcBudgetPeriod(f.now).startMs,
-    coveredThroughMs: f.now,
+    coveredThroughMs: until,
     spendMicrodollars: 600_000,
     complete: true,
     source: "validated-estimate",
@@ -4845,17 +4642,33 @@ test("deleting a runner keeps uncovered reservations open and stamps released_at
       `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
       VALUES (?, ?, NULL, 0, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET usage_json = excluded.usage_json,
       evaluated_at = excluded.evaluated_at, version = version + 1`,
-      [kind, id, coveredUsage, f.now],
+      [kind, id, usage, f.now],
     );
   }
   f.observe.run(
     `INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ?)
     ON CONFLICT (name) DO UPDATE SET position = excluded.position`,
-    [f.now],
+    [until],
   );
+}
+
+test("deleting a runner keeps uncovered reservations open and stamps released_at once usage covers them", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 300_000 });
+  const ready = await poolOf(f, 2);
+  expect(openReservations(f)).toBe(2);
+
+  // Deleting before coveredThroughMs reaches covered_until keeps the reservation open against double-spend.
+  const retire1 = await f.submitRunner("retire-runner", ready[0]!.id);
+  expect((await run(f, retire1, false, 60)).at(-1)).toBe("done");
+  expect(openReservations(f)).toBe(2);
+
+  // Advance usage coverage and the five-minute roll-up watermark past covered_until, then delete the second runner.
+  f.advanceTime(20 * 60_000);
+  coverUsage(f, f.now);
   const retire2 = await f.submitRunner("retire-runner", ready[1]!.id);
   expect((await run(f, retire2, false, 60)).at(-1)).toBe("done");
-  expect(openCount()).toBe(0);
+  expect(openReservations(f)).toBe(0);
   const released = f.observe
     .query("SELECT reserved_at, released_at FROM capacity_reservations")
     .all() as Array<{ reserved_at: number; released_at: number | null }>;
@@ -4870,20 +4683,12 @@ test("a missing-app metric rewind does not release reservations whose covered_un
   const f = await fixture();
   await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 300_000 });
   const ready = await poolOf(f, 2);
-  const openCount = () =>
-    (
-      f.observe
-        .query(
-          "SELECT count(*) AS n FROM capacity_reservations WHERE released_at IS NULL",
-        )
-        .get() as { n: number }
-    ).n;
   const maxCoveredUntil = (
     f.observe
       .query("SELECT max(covered_until) AS until FROM capacity_reservations")
       .get() as { until: number }
   ).until;
-  expect(openCount()).toBe(2);
+  expect(openReservations(f)).toBe(2);
 
   // Record a pod for runner 1 whose last closed minute sits before covered_until so missing-app
   // reconciliation rewinds rollup:five-minute back below covered_until.
@@ -4896,29 +4701,7 @@ test("a missing-app metric rewind does not release reservations whose covered_un
   // Simulate both budget_state.coveredThroughMs and rollup:five-minute having previously advanced past covered_until.
   f.advanceTime(20 * 60_000);
   const ahead = maxCoveredUntil + 10 * 60_000;
-  const staleCoveredUsage = JSON.stringify({
-    periodStartMs: utcBudgetPeriod(f.now).startMs,
-    coveredThroughMs: ahead,
-    spendMicrodollars: 600_000,
-    complete: true,
-    source: "validated-estimate",
-  });
-  for (const [kind, id] of [
-    ["fleet", "*"],
-    ["pool", "pool-a"],
-  ] as const) {
-    f.observe.run(
-      `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
-      VALUES (?, ?, NULL, 0, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET usage_json = excluded.usage_json,
-      evaluated_at = excluded.evaluated_at, version = version + 1`,
-      [kind, id, staleCoveredUsage, f.now],
-    );
-  }
-  f.observe.run(
-    `INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ?)
-    ON CONFLICT (name) DO UPDATE SET position = excluded.position`,
-    [ahead],
-  );
+  coverUsage(f, ahead);
 
   // Reconciling the missing app rewinds rollup:five-minute below covered_until and must NOT stamp reservations released.
   await markAppMissing(f, ready[0]!);
@@ -4930,13 +4713,13 @@ test("a missing-app metric rewind does not release reservations whose covered_un
       .get() as { position: number }
   ).position;
   expect(rewoundMark).toBeLessThan(maxCoveredUntil);
-  expect(openCount()).toBe(2);
+  expect(openReservations(f)).toBe(2);
 
   // Even a subsequent runner deletion before the next budget pass lowers coveredThroughMs must
   // respect the rewound rollup:five-minute watermark and keep reservations open.
   const retire = await f.submitRunner("retire-runner", ready[1]!.id);
   expect((await run(f, retire, false, 60)).at(-1)).toBe("done");
-  expect(openCount()).toBe(2);
+  expect(openReservations(f)).toBe(2);
 });
 
 test("retirement skips redundant readback polls and reuses the step overview during final-usage collection", async () => {
@@ -5298,18 +5081,11 @@ test("multi-container pool unseals sidecar env for createRunnerApp, gates on exp
 
   // Register the Buildkite agent, but postgres reports ready: false even though status is Running.
   const createdAppId = f.runners()[0]!.appId!;
-  f.registrations.push({
+  f.register(createdAppId, {
     id: "agent-multi-1",
     graphqlId: "gql-multi-1",
     name: "pool-a-01",
-    queue: "queue-pool-a",
-    connectionState: "connected",
-    jobId: null,
-    lastJobFinishedAt: null,
-    bunnyAppId: createdAppId,
     bunnyPodId: "pod-1",
-    bunnyRegion: "DE",
-    runnerRelease: "0.2.0",
   });
   f.advanceTime(15_000);
   expect((await advance(f.deps, op)).outcome).toBe("containers-not-ready");
@@ -5326,18 +5102,11 @@ test("multi-container pool unseals sidecar env for createRunnerApp, gates on exp
   const op2 = await f.submit("pool-a", "scale", { runners: 2 });
   expect((await advance(f.deps, op2)).outcome).toBe("created");
   const secondAppId = f.runners()[1]!.appId!;
-  f.registrations.push({
+  f.register(secondAppId, {
     id: "agent-multi-2",
     graphqlId: "gql-multi-2",
     name: "pool-a-02",
-    queue: "queue-pool-a",
-    connectionState: "connected",
-    jobId: null,
-    lastJobFinishedAt: null,
-    bunnyAppId: secondAppId,
     bunnyPodId: "pod-1",
-    bunnyRegion: "DE",
-    runnerRelease: "0.2.0",
   });
   f.advanceTime(15_000);
   await expectSteps(f, op2, "container-digest-mismatch");
@@ -5571,18 +5340,11 @@ test("the control loop promotes a packed app that registers every agent after it
   const appId = f.runners()[0]?.appId;
   if (!appId) throw new Error("the packed app was not recorded");
   const register = (i: number) =>
-    f.registrations.push({
+    f.register(appId, {
       id: `agent-${i}`,
       graphqlId: `gql-${i}`,
       name: `pool-a-01-c${i}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: appId,
       bunnyPodId: `pod-${appId}`,
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
     });
   register(1);
   f.advanceTime(15 * 60_000);
@@ -6097,18 +5859,11 @@ async function packedRemainder(poolCeiling: number) {
   const primaryRunner = f.runners()[0]!;
   if (!primaryRunner.appId) throw new Error("missing primary app");
   for (let i = 1; i <= 9; i++) {
-    f.registrations.push({
+    f.register(primaryRunner.appId!, {
       id: `pri-${i}`,
       graphqlId: `gql-pri-${i}`,
       name: `pool-a-01-c${((i - 1) % 3) + 1}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: primaryRunner.appId!,
       bunnyPodId: `pod-${primaryRunner.appId}-${Math.ceil(i / 3)}`,
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
     });
   }
   f.advanceTime(15_000);
@@ -6532,24 +6287,19 @@ test.each([false, true])(
     );
     const op = await f.scale(0, { shutdown: true });
     let waited = false;
-    for (let i = 0; i < 40; i++) {
-      const result = await advance(f.deps, op);
-      if (result.outcome === "drain-job-running") {
-        expect(f.calls.remove).toEqual([]);
-        expect(f.runners()[0]!.state).toBe("draining");
-        waited = true;
-        if (cancel)
-          f.observe.run(
-            "UPDATE budget_state SET hold_json = NULL, version = version + 1",
-          );
+    await runUntil(f, op, Infinity, (outcome) => {
+      if (outcome !== "drain-job-running") return;
+      expect(f.calls.remove).toEqual([]);
+      expect(f.runners()[0]!.state).toBe("draining");
+      waited = true;
+      if (cancel)
         f.observe.run(
-          "UPDATE runner_claims SET finished_at = ?, released = 1",
-          [f.now],
+          "UPDATE budget_state SET hold_json = NULL, version = version + 1",
         );
-      }
-      if (result.nextAt === null) break;
-      if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-    }
+      f.observe.run("UPDATE runner_claims SET finished_at = ?, released = 1", [
+        f.now,
+      ]);
+    });
     expect(waited).toBe(true);
     expect(f.calls.pause).toEqual([]);
     expect(f.calls.remove).toEqual(cancel ? [] : [runner!.appId!]);
