@@ -2909,7 +2909,7 @@ test("an automatic retire-first upgrade keeps the original if no other runner ta
   const f = await fixture({ quota: 3 });
   const [runner, other] = await poolOf(f, 2);
   const id = await store_submit_system(f, runner!.id, { retireFirst: true });
-  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
+  const outcomes = await runFor(f, id, 60, (outcome) => {
     // The other runner drops off Buildkite once the original is paused.
     if (outcome === "pause-agent-sent")
       f.registrationOf(other!.appId).connectionState = "disconnected";
@@ -2951,7 +2951,7 @@ test("an automatic retire-first upgrade keeps the original if a hold lands while
       }
       return getAgentStatus(registration);
     };
-    const outcomes = await runUntil(f, id, Infinity, (outcome) => {
+    const outcomes = await runFor(f, id, 60, (outcome) => {
       if (outcome === "final-usage-collected") armed = true;
     });
     expect(outcomes).toContain(
@@ -3188,9 +3188,10 @@ async function runUntil(
   id: string,
   until: number,
   each: (outcome: string) => void = () => {},
+  maxSteps = 1000,
 ) {
   const outcomes: string[] = [];
-  for (let step = 0; step < 1000 && f.now < until; step++) {
+  for (let step = 0; step < maxSteps && f.now < until; step++) {
     const result = await advance(f.deps, id);
     outcomes.push(result.outcome);
     each(result.outcome);
@@ -3199,6 +3200,14 @@ async function runUntil(
   }
   return outcomes;
 }
+
+/** Run the operation for at most this many steps, calling `each` with every outcome. */
+const runFor = (
+  f: Fixture,
+  id: string,
+  maxSteps: number,
+  each: (outcome: string) => void,
+) => runUntil(f, id, Infinity, each, maxSteps);
 
 test("a stranded replacement waits for its successor to recover before resending the delete", async () => {
   const f = await fixture();
@@ -3917,7 +3926,7 @@ test("a policy-less pool turned off drains its running job and reaches zero", as
     target: 0,
   });
   let waitedForJob = false;
-  await runUntil(f, drain!.operationId!, Infinity, (outcome) => {
+  await runFor(f, drain!.operationId!, 40, (outcome) => {
     if (outcome !== "drain-job-running") return;
     waitedForJob = true;
     expect(agent.paused).toBe(true);
@@ -4081,7 +4090,7 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
   await triggerBudgetShutdown(f);
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
+  const outcomes = await runFor(f, id, 40, (outcome) => {
     // The control loop supersedes it once the drain is waiting on the job.
     if (outcome === "drain-job-running")
       f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [
@@ -4283,7 +4292,7 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
       throw new Error("database unavailable");
     }
   });
-  const outcomes = await runUntil(f, id, Infinity, (outcome) => {
+  const outcomes = await runFor(f, id, 40, (outcome) => {
     // Budgets become unreadable once the delete has gone out.
     if (outcome === "delete-app-sent") unreadable = true;
   });
@@ -6287,7 +6296,7 @@ test.each([false, true])(
     );
     const op = await f.scale(0, { shutdown: true });
     let waited = false;
-    await runUntil(f, op, Infinity, (outcome) => {
+    await runFor(f, op, 40, (outcome) => {
       if (outcome !== "drain-job-running") return;
       expect(f.calls.remove).toEqual([]);
       expect(f.runners()[0]!.state).toBe("draining");
