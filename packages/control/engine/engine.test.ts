@@ -39,7 +39,11 @@ import {
   runnerContainerNames,
   type RunnerAppRequest,
 } from "../../providers/bunny.ts";
-import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
+import {
+  ProviderError,
+  ProviderWriteError,
+  type ProviderErrorKind,
+} from "../../providers/http.ts";
 import {
   advance,
   pilotGates,
@@ -183,10 +187,7 @@ async function fixture(
     },
     remove: (appId: string): Promise<void> => {
       const index = apps.findIndex(({ id }) => id === appId);
-      if (index === -1)
-        return Promise.reject(
-          new ProviderWriteError("not-found", 404, { uncertain: false }),
-        );
+      if (index === -1) return Promise.reject(refusedWrite("not-found", 404));
       apps.splice(index, 1);
       // Deleting the app ends its agent.
       for (const registration of registrations) {
@@ -477,6 +478,19 @@ async function fixture(
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+/** A write whose response was lost, so it may have taken effect. */
+const lostWrite = (kind: ProviderErrorKind, status?: number) =>
+  new ProviderWriteError(kind, status, { uncertain: true });
+
+/** A write the provider refused, so it certainly had no effect. */
+const refusedWrite = (kind: ProviderErrorKind, status: number) =>
+  new ProviderWriteError(kind, status, { uncertain: false });
+
+/** A provider call that always fails with this error. */
+const failing = (error: Error) => async (): Promise<never> => {
+  throw error;
+};
+
 /** Advance the operation once per expected outcome, without moving the clock. */
 async function expectSteps(f: Fixture, id: string, ...outcomes: string[]) {
   for (const outcome of outcomes)
@@ -570,9 +584,7 @@ test("reads back a lost create response instead of sending it again", async () =
   const f = await fixture();
   f.behaviour.create = (request) => {
     f.apps.push({ id: "app-lost", name: request.name, status: "active" });
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   await expectSteps(f, id, "create-uncertain-unavailable");
@@ -664,8 +676,7 @@ test("fleet stop blocks growth and a cleared fleet stop cannot start a drain", a
 
 test("a provider quota refusal releases the slot and defers the operation", async () => {
   const f = await fixture();
-  f.behaviour.create = () =>
-    Promise.reject(new ProviderWriteError("quota", 409, { uncertain: false }));
+  f.behaviour.create = failing(refusedWrite("quota", 409));
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   expect(await run(f, id)).toEqual(["application-quota"]);
   expect(await f.view(id)).toMatchObject({
@@ -714,14 +725,9 @@ test("a Bunny inventory failure remains visible across retries and clears when c
   const f = await fixture();
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   const list = f.deps.bunny.listApps;
-  f.deps.bunny.listApps = async () => {
-    throw new ProviderError(
-      "forbidden",
-      403,
-      undefined,
-      "scopedApiKey.forbidden",
-    );
-  };
+  f.deps.bunny.listApps = failing(
+    new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"),
+  );
   for (let retries = 1; retries <= 3; retries++) {
     const failed = await advance(f.deps, id);
     const failure = {
@@ -762,9 +768,7 @@ test("a successful replacement inventory read clears failures while retirement i
   const [runner] = await poolOf(f, 1);
   const replacement = await f.submitRunner("replace-runner", runner!.id);
   const list = f.deps.bunny.listApps;
-  const failedList = async () => {
-    throw new ProviderError("unavailable");
-  };
+  const failedList = failing(new ProviderError("unavailable"));
   f.deps.bunny.listApps = failedList;
   for (const retries of [1, 2]) {
     const failed = await advance(f.deps, replacement);
@@ -773,9 +777,7 @@ test("a successful replacement inventory read clears failures while retirement i
   }
 
   f.deps.bunny.listApps = list;
-  f.deps.bunny.getApp = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.deps.bunny.getApp = failing(new ProviderError("unavailable"));
   const identityWait = await advance(f.deps, replacement);
   expect(identityWait.outcome).toBe("retirement-identity-unknown");
   expect(
@@ -855,16 +857,11 @@ test("an operator pause carries the operation's note and reads back an uncertain
   const pauseFor = f.behaviour.pause;
   f.behaviour.pause = (agent, request) =>
     pauseFor(agent, request).then(() =>
-      Promise.reject(
-        new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-      ),
+      Promise.reject(lostWrite("unavailable")),
     );
   expect(await run(f, again)).toEqual(["pause-uncertain", "done"]);
 
-  f.behaviour.pause = () =>
-    Promise.reject(
-      new ProviderWriteError("conflict", 422, { uncertain: false }),
-    );
+  f.behaviour.pause = failing(refusedWrite("conflict", 422));
   expect(await run(f, await f.submitRunner("pause-agent", "runner-1"))).toEqual(
     ["already-paused"],
   );
@@ -878,9 +875,7 @@ test("turning writes off still lets an uncertain create finish its readback", as
   const f = await fixture();
   f.behaviour.create = (request) => {
     f.apps.push({ id: "app-late", name: request.name, status: "active" });
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   await advance(f.deps, id);
@@ -910,9 +905,7 @@ test("a finished operation with an unresolved create keeps the pool fenced until
       { id: "dup-1", name: request.name, status: "active" },
       { id: "dup-2", name: request.name, status: "active" },
     );
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   await advance(f.deps, id);
@@ -964,10 +957,7 @@ test("a finished operation with an unresolved create keeps the pool fenced until
 test("an unconfirmed pause is read back and released from the fence once its window passes", async () => {
   const f = await fixture();
   await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
-  f.behaviour.pause = () =>
-    Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+  f.behaviour.pause = failing(lostWrite("unavailable"));
   const pause = await f.submitRunner("pause-agent", "runner-1");
   const outcomes = await run(f, pause, false, 40);
   expect(outcomes[0]).toBe("pause-uncertain");
@@ -999,9 +989,7 @@ test("registration records Buildkite read errors and retains the timed-out runne
   const first = await advance(f.deps, id);
   f.advanceTime(first.nextAt! - f.now);
   const listAgents = f.deps.buildkite.listAgents;
-  f.deps.buildkite.listAgents = async () => {
-    throw new ProviderError("forbidden", 403);
-  };
+  f.deps.buildkite.listAgents = failing(new ProviderError("forbidden", 403));
   const retry = await advance(f.deps, id);
   expect(retry.outcome).toBe("registration-unknown-forbidden");
   expect(await readActivity(f.store, ["pool-a"])).toContainEqual(
@@ -1147,9 +1135,7 @@ test("a scale at the existing ceiling does not extend a previously timed-out ver
 
 test("an agent token that can't be decrypted needs attention before any intent is recorded", async () => {
   const f = await fixture();
-  f.deps.openAgentToken = async () => {
-    throw new Error("rotated key");
-  };
+  f.deps.openAgentToken = failing(new Error("rotated key"));
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   expect(await run(f, id)).toEqual(["agent-token-unreadable"]);
   await expectView(f, id, { phase: "needs_attention", uncertain: false });
@@ -1160,8 +1146,7 @@ test("an agent token that can't be decrypted needs attention before any intent i
 test("Bunny's quota refusal stops admission until an Admin enters the quota again", async () => {
   const f = await fixture();
   const create = f.behaviour.create;
-  f.behaviour.create = () =>
-    Promise.reject(new ProviderWriteError("quota", 409, { uncertain: false }));
+  f.behaviour.create = failing(refusedWrite("quota", 409));
   await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
   expect(await readFleetCapacity(f.store)).toMatchObject({
     revision: 2,
@@ -1238,9 +1223,7 @@ test("a readback never adopts an app another runner already holds", async () => 
     VALUES ('holder', 'pool-b', 1, 'pool-b-01', 'app-held', 'd', 'ready', 'k', 1)`);
   f.behaviour.create = (request) => {
     f.apps.push({ id: "app-held", name: request.name, status: "active" });
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   await advance(f.deps, id);
@@ -1306,10 +1289,7 @@ test("the commit guards reject a fleet overrun and a runner from another pool", 
 
 test("an intent is never sent after the lease moved, its region changed or the dispatch window passed", async () => {
   // The manager stalls between committing the create intent and sending it.
-  const stall = async (
-    f: Awaited<ReturnType<typeof fixture>>,
-    during: () => void,
-  ) => {
+  const stall = async (f: Fixture, during: () => void) => {
     const runBatch = f.store.runBatch.bind(f.store);
     f.deps.store = {
       runBatch: async (statements) => {
@@ -1375,9 +1355,7 @@ test("an unsent pause past its deadline is deferred even while Buildkite is down
   await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
   const runner = f.runners()[0];
   const id = await f.submitRunner("pause-agent", runner!.id);
-  f.deps.buildkite.listAgents = async () => {
-    throw new Error("unavailable");
-  };
+  f.deps.buildkite.listAgents = failing(new Error("unavailable"));
   expect((await advance(f.deps, id)).outcome).toBe("registration-unknown");
   f.advanceTime(3_600_000);
   expect(await run(f, id)).toEqual(["deadline"]);
@@ -1627,10 +1605,7 @@ test("retirement completes on a clock that moves between reads", async () => {
 test("a pause Buildkite refuses outright ends the retirement without fencing the pool", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  f.behaviour.pause = () =>
-    Promise.reject(
-      new ProviderWriteError("conflict", 422, { uncertain: false }),
-    );
+  f.behaviour.pause = failing(refusedWrite("conflict", 422));
   const id = await f.submit("pool-a", "scale", { runners: 0 });
   const outcomes = await run(f, id, false, 30);
   expect(outcomes).toContain("pause-agent-refused");
@@ -1723,9 +1698,7 @@ test("an operator can't pause a runner the drain is retiring, and a job between 
 test("a retirement with a confirmed missing app records deletion without sending a write", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
-  f.deps.bunny.getApp = async () => {
-    throw new ProviderError("not-found", 404);
-  };
+  f.deps.bunny.getApp = failing(new ProviderError("not-found", 404));
   const id = await f.submitRunner("retire-runner", runner!.id);
   const result = await advance(f.deps, id);
   expect(result).toEqual({ nextAt: null, outcome: "done" });
@@ -1765,9 +1738,7 @@ test("a retirement succeeds when a collector records the same missing app first"
 test("retire-runner gives up at its deadline when the runner can't be read", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
-  f.deps.bunny.getApp = async () => {
-    throw new ProviderError("unavailable", 503);
-  };
+  f.deps.bunny.getApp = failing(new ProviderError("unavailable", 503));
   const id = await f.submitRunner("retire-runner", runner!.id);
   const outcomes: string[] = [];
   for (let step = 0; step < 10; step++) {
@@ -1798,9 +1769,7 @@ test("a finished retirement stays fenced while it still holds the drain's pause"
     const result = await advance(f.deps, id);
     // Buildkite becomes unreadable right after the pause goes out.
     if (result.outcome === "pause-agent-sent")
-      f.deps.buildkite.listAgents = async () => {
-        throw new Error("unavailable");
-      };
+      f.deps.buildkite.listAgents = failing(new Error("unavailable"));
     if (result.outcome === "retirement-needs-attention") break;
     if (result.nextAt && result.nextAt > f.now)
       f.advanceTime(result.nextAt - f.now);
@@ -1911,9 +1880,7 @@ test.each([0, 6])(
     f.observe.run("UPDATE operations SET reason = 'api' WHERE id = ?", [id]);
     const getApp = f.deps.bunny.getApp;
     await run(f, id, false, 40, "delete-app-sent");
-    f.deps.bunny.getApp = async () => {
-      throw new ProviderError("unavailable");
-    };
+    f.deps.bunny.getApp = failing(new ProviderError("unavailable"));
     await run(f, id, false, 100, "retirement-needs-attention");
     await expectView(f, id, { phase: "needs_attention", uncertain: true });
     f.advanceTime(hours * 3_600_000);
@@ -2414,9 +2381,7 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   readUnavailable = false;
   status = "passed";
   const getAgent = f.deps.buildkite.getAgent;
-  f.deps.buildkite.getAgent = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.deps.buildkite.getAgent = failing(new ProviderError("unavailable"));
   f.advanceTime(10_000);
   await expectSteps(f, id, "upgrade-smoke-agent-read-unavailable");
   expect(await activity()).toMatchObject({
@@ -2858,12 +2823,8 @@ test.each(["reselected", "superseded"] as const)(
       f.now,
     );
     pin(digest);
-    expect((await advance(f.deps, upgrade)).outcome).toBe(
-      "upgrade-smoke-pin-changed",
-    );
-    expect((await advance(f.deps, upgrade)).outcome).toBe(
-      "upgrade-smoke-superseded",
-    );
+    await expectSteps(f, upgrade, "upgrade-smoke-pin-changed");
+    await expectSteps(f, upgrade, "upgrade-smoke-superseded");
     await expectView(f, upgrade, { phase: "deferred", uncertain: false });
     expect(smokeCalls).toEqual([]);
     expect(f.stateOf(successor.id)).toBe("starting");
@@ -3091,12 +3052,8 @@ test.each([
         agent.busy = true;
         const [resumedStop] = await runPass({ ...f.deps, store: f.store });
         expect(resumedStop?.outcome).toBe("submitted");
-        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe(
-          "retirement-started",
-        );
-        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe(
-          "pause-agent-sent",
-        );
+        await expectSteps(f, resumedStop!.operationId!, "retirement-started");
+        await expectSteps(f, resumedStop!.operationId!, "pause-agent-sent");
         expect(agent.paused).toBe(true);
         agent.busy = false;
         f.deps.bunny.getOverview = overview;
@@ -3112,21 +3069,15 @@ test.each([
           f.behaviour.remove = remove;
           successorRegistration.connectionState = "disconnected";
           setHold(true);
-          throw new ProviderWriteError("unavailable", undefined, {
-            uncertain: true,
-          });
+          throw lostWrite("unavailable");
         };
         const outcomes = await runUntil(f, cleanup, f.now + 6 * 3_600_000);
         expect(outcomes).toContain("delete-resent");
         expect(await f.view(cleanup)).toMatchObject({ uncertain: false });
         const [resumedStop] = await runPass({ ...f.deps, store: f.store });
         expect(resumedStop?.outcome).toBe("submitted");
-        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe(
-          "retirement-started",
-        );
-        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe(
-          "pause-agent-sent",
-        );
+        await expectSteps(f, resumedStop!.operationId!, "retirement-started");
+        await expectSteps(f, resumedStop!.operationId!, "pause-agent-sent");
         const agent = f.agentState(spareAgent!.id);
         expect(agent.paused).toBe(true);
         agent.busy = false;
@@ -3422,8 +3373,9 @@ test("a replacement waits while the original's pause state can't be read and cre
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
   const status = f.deps.buildkite.getAgentStatus;
-  f.deps.buildkite.getAgentStatus = () =>
-    Promise.reject(new ProviderError("unavailable", 503));
+  f.deps.buildkite.getAgentStatus = failing(
+    new ProviderError("unavailable", 503),
+  );
   const id = await f.submitRunner("replace-runner", runner!.id);
   await expectSteps(f, id, "replacement-preflight-unknown");
   expect(f.calls.create).toHaveLength(1);
@@ -3458,9 +3410,7 @@ async function strandedDelete(f: Fixture) {
     for (const registration of f.registrations)
       if (registration.bunnyAppId === appId)
         registration.connectionState = "disconnected";
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 0 });
   return { runner: runner!, id };
@@ -3728,9 +3678,7 @@ test.each(["startup", "late scale"] as const)(
       const app = await f.deps.bunny.getApp(appId);
       const sidecar = app.containers.at(-1);
       if (!sidecar) throw new Error("missing app template");
-      f.deps.bunny.getApp = async () => {
-        throw new ProviderError("unavailable");
-      };
+      f.deps.bunny.getApp = failing(new ProviderError("unavailable"));
       expect(await verify()).toBe("starting");
       f.deps.bunny.getApp = async () => ({ ...app, name: "another-app" });
       expect(await verify()).toBe("starting");
@@ -3954,9 +3902,7 @@ test("each new runner reserves its allowance once, and the next one waits when t
   // The refused first attempt, without a Retry-After, gives its reservation back.
   f.behaviour.create = () => {
     f.behaviour.create = create;
-    return Promise.reject(
-      new ProviderWriteError("rate-limited", 429, { uncertain: false }),
-    );
+    return Promise.reject(refusedWrite("rate-limited", 429));
   };
   const outcomes = await run(
     f,
@@ -4082,11 +4028,7 @@ test.each(["active", "cleared before dispatch"] as const)(
     const f = await fixture();
     const [idle, busy] = await poolOf(f, 2);
     f.agentState(f.registrations[1]!.id).busy = true;
-    f.behaviour.create = async () => {
-      throw new ProviderWriteError("unavailable", undefined, {
-        uncertain: true,
-      });
-    };
+    f.behaviour.create = failing(lostWrite("unavailable"));
     const create = await f.submit("pool-a", "scale", { runners: 3 });
     await expectSteps(f, create, "create-uncertain-unavailable");
     f.advanceTime(120_000);
@@ -4147,11 +4089,7 @@ test.each(["dedicated", "previously shared"] as const)(
   async (history) => {
     const f = await fixture();
     const [runner] = await poolOf(f, 1);
-    f.behaviour.create = async () => {
-      throw new ProviderWriteError("unavailable", undefined, {
-        uncertain: true,
-      });
-    };
+    f.behaviour.create = failing(lostWrite("unavailable"));
     const create = await f.submit("pool-a", "scale", { runners: 2 });
     await expectSteps(f, create, "create-uncertain-unavailable");
     f.advanceTime(120_000);
@@ -4186,12 +4124,8 @@ test.each(["dedicated", "previously shared"] as const)(
       runner_id: runner!.id,
       intent_id: `shutdown-recovery:${runner!.id}`,
     });
-    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe(
-      "retirement-started",
-    );
-    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe(
-      "pause-agent-sent",
-    );
+    await expectSteps(f, shutdown!.operationId!, "retirement-started");
+    await expectSteps(f, shutdown!.operationId!, "pause-agent-sent");
     expect(agent.paused).toBe(true);
     await expectView(f, create, { phase: "needs_attention", uncertain: true });
   },
@@ -4225,11 +4159,7 @@ test.each([
     const healthy = ready[idleCount]!;
     if (scenario !== "untried idle")
       f.agentState(f.registrations[idleCount]!.id).busy = true;
-    f.behaviour.create = async () => {
-      throw new ProviderWriteError("unavailable", undefined, {
-        uncertain: true,
-      });
-    };
+    f.behaviour.create = failing(lostWrite("unavailable"));
     const create = await f.submit("pool-a", "scale", { runners: ceiling });
     await advance(f.deps, create);
     f.advanceTime(120_000);
@@ -4264,12 +4194,8 @@ test.each([
       unavailable.delete(recoveredAtCutoff!.appId);
     const [recovery] = await runPass({ ...f.deps, store: f.store });
     if (scenario === "busy fallback" || atCutoff) {
-      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe(
-        "retirement-started",
-      );
-      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe(
-        "pause-agent-sent",
-      );
+      await expectSteps(f, recovery!.operationId!, "retirement-started");
+      await expectSteps(f, recovery!.operationId!, "pause-agent-sent");
       expect(f.calls.remove).toEqual([]);
       if (scenario === "recovered idle amid busy drain") {
         f.advanceTime(15_000);
@@ -4619,9 +4545,7 @@ test("a finished shutdown reading back a busy runner's pause releases it once it
   for (let step = 0; step < 20; step++) {
     const result = await advance(f.deps, id);
     if (result.outcome === "pause-agent-sent")
-      f.deps.buildkite.listAgents = async () => {
-        throw new Error("unavailable");
-      };
+      f.deps.buildkite.listAgents = failing(new Error("unavailable"));
     if (result.outcome === "retirement-needs-attention") break;
     if (result.nextAt && result.nextAt > f.now)
       f.advanceTime(result.nextAt - f.now);
@@ -4732,9 +4656,7 @@ test("a stranded shutdown delete isn't resent once the hold is released while it
     for (const registration of f.registrations)
       if (registration.bunnyAppId === appId)
         registration.connectionState = "disconnected";
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
+    return Promise.reject(lostWrite("unavailable"));
   };
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   afterBatch(f, (statements) => {
@@ -4769,13 +4691,13 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
   await poolOf(f, 1);
   await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  let failing = false;
+  let unreadable = false;
   let failed = 0;
   const runBatch = f.deps.store.runBatch.bind(f.deps.store);
   f.deps.store = Object.assign(Object.create(null), f.deps.store, {
     runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
       if (
-        failing &&
+        unreadable &&
         statements.some(({ sql }) => sql.includes("AS pinMatches"))
       ) {
         failed++;
@@ -4789,7 +4711,7 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
     const result = await advance(f.deps, id);
     outcomes.push(result.outcome);
     // Budgets become unreadable once the delete has gone out.
-    if (result.outcome === "delete-app-sent") failing = true;
+    if (result.outcome === "delete-app-sent") unreadable = true;
     if (result.nextAt === null) break;
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
   }
@@ -4916,9 +4838,7 @@ test("an uncertain second create blocks a third dispatch while the first is star
   f.deps.parallelStarts = 3;
   const id = await f.submit("pool-a", "scale", { runners: 3 });
   await advance(f.deps, id);
-  f.behaviour.create = async () => {
-    throw new ProviderWriteError("unavailable", 504, { uncertain: true });
-  };
+  f.behaviour.create = failing(lostWrite("unavailable", 504));
   await expectSteps(f, id, "create-uncertain-unavailable");
   f.advanceTime(15_000);
   expect((await advance(f.deps, id)).outcome).toBe("readback-pending");
@@ -6227,9 +6147,9 @@ test.each([
       f.deps.readPodPackingLimits = async () =>
         podPackingLimitsFromCeiling(defaultPodResourceCeiling, 2);
     if (change === "unknown")
-      f.deps.readPodPackingLimits = async () => {
-        throw new Error("provider limits unavailable");
-      };
+      f.deps.readPodPackingLimits = failing(
+        new Error("provider limits unavailable"),
+      );
     if (!createFirst && change !== "larger") {
       expect((await run(f, op, false, 20)).at(-1)).toBe(
         change === "unknown" || change === "refresh failed"
@@ -6295,9 +6215,7 @@ test.each(["source", "lease", "retry"])(
     });
     const prior = delay === "retry";
     if (prior) {
-      f.behaviour.remove = async () => {
-        throw new ProviderWriteError("unavailable", 503, { uncertain: true });
-      };
+      f.behaviour.remove = failing(lostWrite("unavailable", 503));
       const first = await advance(f.deps, op);
       expect(first.outcome).toBe("forced-delete-unavailable");
       f.restart();
@@ -6346,17 +6264,13 @@ test.each([false, true])(
       force: true,
     });
     const remove = f.behaviour.remove;
-    f.behaviour.remove = async () => {
-      throw new ProviderWriteError("unavailable", 503, { uncertain: true });
-    };
+    f.behaviour.remove = failing(lostWrite("unavailable", 503));
     const first = await advance(f.deps, op);
     expect(first.outcome).toBe("forced-delete-unavailable");
     f.restart();
     f.advanceTime((first.nextAt ?? f.now) - f.now);
     const ceiling = f.deps.readPodCeiling;
-    f.deps.readPodCeiling = async () => {
-      throw new Error("unavailable");
-    };
+    f.deps.readPodCeiling = failing(new Error("unavailable"));
     const retry = await advance(f.deps, op);
     expect(retry.outcome).toBe("replacement-packing-unknown");
     expect(retry.nextAt).not.toBeNull();
@@ -6388,9 +6302,7 @@ test.each([false, true])(
 
 test("an expired forced delete releases capacity only after the original is still serving past settlement", async () => {
   const { f, registration, replace } = await blockingRunner({ poolCeiling: 1 });
-  f.behaviour.remove = async () => {
-    throw new ProviderWriteError("unavailable", 503, { uncertain: true });
-  };
+  f.behaviour.remove = failing(lostWrite("unavailable", 503));
   const id = await replace(true);
   expect((await advance(f.deps, id)).outcome).toBe("forced-delete-unavailable");
   f.advanceTime(3_600_000);
@@ -6417,9 +6329,7 @@ test("a definitive forced delete refusal releases a new supervisor hold", async 
   const [runner] = await poolOf(f, 1);
   if (!runner) throw new Error("missing runner");
   const op = await f.submitRunner("replace-runner", runner.id, { force: true });
-  f.behaviour.remove = async () => {
-    throw new ProviderWriteError("rate-limited", 429, { uncertain: false });
-  };
+  f.behaviour.remove = failing(refusedWrite("rate-limited", 429));
   await expectSteps(f, op, "forced-delete-rate-limited");
   expect(
     f.observe.query("SELECT supervisor_pause_note FROM runners").get(),
@@ -6440,9 +6350,7 @@ test("a refused forced delete releases its own packed pauses before a limits out
   expect(first.outcome).toBe("forced-delete-rate-limited");
   f.advanceTime((first.nextAt ?? f.now) - f.now);
   f.restart();
-  f.deps.readPodCeiling = async () => {
-    throw new Error("unavailable");
-  };
+  f.deps.readPodCeiling = failing(new Error("unavailable"));
   await expectSteps(f, op, "replacement-packing-unknown");
   expect(f.calls.resume.toSorted()).toEqual(["old-agent-1", "old-agent-3"]);
   expect(f.agentState("old-agent-2").paused).toBe(true);
@@ -6837,12 +6745,10 @@ test("GitHub-only readiness needs authenticated renewal and drains without Build
     .run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
     queue_key = NULL, encrypted_agent_token = NULL, image_name = 'github-actions-runner' WHERE pool_id = 'pool-a'`);
   f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
-  f.deps.openAgentToken = async () => {
-    throw new Error("unexpected decryption");
-  };
-  f.deps.buildkite.listAgents = async () => {
-    throw new Error("unexpected Buildkite request");
-  };
+  f.deps.openAgentToken = failing(new Error("unexpected decryption"));
+  f.deps.buildkite.listAgents = failing(
+    new Error("unexpected Buildkite request"),
+  );
   const op = await f.submit("pool-a", "scale", { runners: 1 });
   await advance(f.deps, op);
   const { environment, image } = f.calls.create[0]!;
@@ -7217,9 +7123,7 @@ test.each(["registration-timeout", "container-digest-mismatch"])(
     const removal = await retire(successor.id);
     if (timeout) {
       const remove = f.behaviour.remove;
-      f.behaviour.remove = async () => {
-        throw new ProviderWriteError("unavailable", 503, { uncertain: true });
-      };
+      f.behaviour.remove = failing(lostWrite("unavailable", 503));
       await expectSteps(f, removal, "forced-delete-unavailable");
       f.advanceTime(3_600_000);
       await expectSteps(f, removal, "forced-delete-unconfirmed");
