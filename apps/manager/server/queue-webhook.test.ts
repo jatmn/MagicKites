@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { createHmac } from "node:crypto";
 import { queueWebhook } from "./queue-webhook.ts";
 
-const url = "https://example.test/v1/buildkite/events";
+const url = "https://example.org/v1/buildkite/events";
 
 function signedPost(body: string, key: string) {
   const signature = createHmac("sha256", key)
