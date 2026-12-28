@@ -1,50 +1,49 @@
 import { expect, test } from "bun:test";
-import { ControlLoop } from "./loop.ts";
+import { ControlLoop, type ControlLoopOptions } from "./loop.ts";
 
-test("a slow metrics job neither delays a pass nor runs twice, and stop gives up on it after its wait", async () => {
-  let metricReads = 0;
-  // Every store read the metrics job makes hangs, as a stalled provider or database would.
-  const hung = {
-    runBatch: () => {
-      metricReads++;
-      return new Promise<never>(() => {});
-    },
-  };
-  const loop = new ControlLoop({
+const lease = () => ({ holderId: "a", fence: 1 });
+const unused = async () => {
+  throw new Error("unused");
+};
+const unexpectedApp = async () => {
+  throw new Error("unexpected app lookup");
+};
+
+// Without a pass lease the loop runs only its background jobs.
+function loopOptions(): ControlLoopOptions {
+  return {
     loop: {
       store: {
         runBatch: async () => [],
         submitOperation: async () => ({ status: "lease_lost" as const }),
       },
       lease: () => null,
-      buildkite: {
-        listAgents: async () => [],
-        getAgentStatus: async () => {
-          throw new Error("unused");
-        },
-      },
+      buildkite: { listAgents: async () => [], getAgentStatus: unused },
       writesEnabled: false,
       verified: new Set(),
       now: () => 0,
     },
-    metrics: {
-      store: hung,
-      lease: () => ({ holderId: "a", fence: 1 }),
-      bunny: {
-        getApp: async () => {
-          throw new Error("unexpected app lookup");
-        },
-        getOverview: async () => {
-          throw new Error("unused");
-        },
-        getCharts: async () => {
-          throw new Error("unused");
-        },
-      },
-      now: () => 0,
-    },
     holdsLease: () => true,
     onSubmitted: () => {},
+  };
+}
+
+const metricsWith = (runBatch: () => Promise<never>) => ({
+  store: { runBatch },
+  lease,
+  bunny: { getApp: unexpectedApp, getOverview: unused, getCharts: unused },
+  now: () => 0,
+});
+
+test("a slow metrics job neither delays a pass nor runs twice, and stop gives up on it after its wait", async () => {
+  let metricReads = 0;
+  const loop = new ControlLoop({
+    ...loopOptions(),
+    // Every metrics read hangs, as a stalled provider or database would.
+    metrics: metricsWith(() => {
+      metricReads++;
+      return new Promise<never>(() => {});
+    }),
   });
   const started = performance.now();
   await loop.pass();
@@ -60,46 +59,13 @@ test("a slow metrics job neither delays a pass nor runs twice, and stop gives up
 test("a pending cost-sampling round doesn't hold up metric collection", async () => {
   let metricReads = 0;
   let costReads = 0;
-  const lease = () => ({ holderId: "a", fence: 1 });
   const loop = new ControlLoop({
-    loop: {
-      store: {
-        runBatch: async () => [],
-        submitOperation: async () => ({ status: "lease_lost" as const }),
-      },
-      lease: () => null,
-      buildkite: {
-        listAgents: async () => [],
-        getAgentStatus: async () => {
-          throw new Error("unused");
-        },
-      },
-      writesEnabled: false,
-      verified: new Set(),
-      now: () => 0,
-    },
+    ...loopOptions(),
     // Metric reads fail at once; cost reads hang.
-    metrics: {
-      store: {
-        runBatch: () => {
-          metricReads++;
-          return Promise.reject(new Error("down"));
-        },
-      },
-      lease,
-      bunny: {
-        getApp: async () => {
-          throw new Error("unexpected app lookup");
-        },
-        getOverview: async () => {
-          throw new Error("unused");
-        },
-        getCharts: async () => {
-          throw new Error("unused");
-        },
-      },
-      now: () => 0,
-    },
+    metrics: metricsWith(() => {
+      metricReads++;
+      return Promise.reject(new Error("down"));
+    }),
     usage: {
       store: {
         runBatch: () => {
@@ -109,15 +75,11 @@ test("a pending cost-sampling round doesn't hold up metric collection", async ()
       },
       lease,
       bunny: {
-        getApp: async () => {
-          throw new Error("unexpected app lookup");
-        },
+        getApp: unexpectedApp,
         getSummary: async () => ({ monthlyCost: 0 }),
       },
       now: () => 0,
     },
-    holdsLease: () => true,
-    onSubmitted: () => {},
   });
   await loop.pass();
   await Bun.sleep(10);
@@ -135,46 +97,31 @@ test("overlapping start, wake and kick never overlap a running pass, coalesce in
   const started = Promise.withResolvers<void>();
   const secondStarted = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
-  const loop = new ControlLoop({
-    loop: {
-      store: {
-        runBatch: async (statements) => {
-          const isLoad = statements[0]?.sql.includes("fleetOccupied") ?? false;
-          if (isLoad) passLoads++;
-          active++;
-          maxActive = Math.max(maxActive, active);
-          try {
-            if (isLoad && passLoads === 1) {
-              started.resolve();
-              await gate.promise;
-            } else if (isLoad && passLoads === 2) {
-              secondStarted.resolve();
-            }
-            return statements.map((statement, index) =>
-              index === 0 && statement.sql.includes("fleetOccupied")
-                ? [{ fleetCeiling: null, fleetOccupied: 0 }]
-                : [],
-            );
-          } finally {
-            active--;
-          }
-        },
-        submitOperation: async () => ({ status: "lease_lost" as const }),
-      },
-      lease: () => ({ holderId: "a", fence: 1 }),
-      buildkite: {
-        listAgents: async () => [],
-        getAgentStatus: async () => {
-          throw new Error("unused");
-        },
-      },
-      writesEnabled: false,
-      verified: new Set(),
-      now: () => 1_000_000,
-    },
-    holdsLease: () => true,
-    onSubmitted: () => {},
-  });
+  const options = loopOptions();
+  options.loop.lease = lease;
+  options.loop.now = () => 1_000_000;
+  options.loop.store.runBatch = async (statements) => {
+    const isLoad = statements[0]?.sql.includes("fleetOccupied") ?? false;
+    if (isLoad) passLoads++;
+    active++;
+    maxActive = Math.max(maxActive, active);
+    try {
+      if (isLoad && passLoads === 1) {
+        started.resolve();
+        await gate.promise;
+      } else if (isLoad && passLoads === 2) {
+        secondStarted.resolve();
+      }
+      return statements.map((statement, index) =>
+        index === 0 && statement.sql.includes("fleetOccupied")
+          ? [{ fleetCeiling: null, fleetOccupied: 0 }]
+          : [],
+      );
+    } finally {
+      active--;
+    }
+  };
+  const loop = new ControlLoop(options);
 
   loop.start();
   await started.promise;

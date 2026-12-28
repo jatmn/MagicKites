@@ -113,9 +113,6 @@
     "apps/manager/server/lease-pump.test.ts": {
       "unicorn(consistent-function-scoping)": 1
     },
-    "apps/manager/server/loop.test.ts": {
-      "unicorn(consistent-function-scoping)": 1
-    },
     "apps/manager/server/main.ts": {
       "eslint(no-shadow)": 1
     },
